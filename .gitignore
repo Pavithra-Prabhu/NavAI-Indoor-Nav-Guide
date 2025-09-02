@@ -1,0 +1,29 @@
+# Python bytecode and cache
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+
+# Virtual Environment folder
+# If you created one, it should be ignored. Common names are venv or .venv
+venv/
+.venv/
+
+# Machine Learning Models
+# It is best practice to NOT commit large model files to Git.
+*.pt
+*.pth
+*.tflite
+*.pb
+
+# IDE and Editor specific files
+.vscode/
+.idea/
+
+# OS-specific files
+.DS_Store
+Thumbs.db
+
+# Any output files your script might generate
+result_image.jpg
+result_video.mp4
