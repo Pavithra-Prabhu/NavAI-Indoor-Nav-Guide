@@ -1,33 +1,42 @@
-## 🏁 Getting Started
+# Blind Assistant Flutter Project
 
-To get a local copy up and running, follow these steps.
+This project uses a TFLite model for real-time object detection.
 
-### Prerequisites
+## 🚀 Getting Started
 
-- A working Python 3.9+ environment.
-- A connected webcam.
+Before you can run the project, you need to download the required model and label files.
 
-### Installation
+### **Setup Instructions**
 
-1.  **Clone the repo**
-    ```sh
-    git clone [https://github.com/your_username/your_project.git](https://github.com/your_username/your_project.git)
-    cd your_project
+1.  **Clone the repository:**
+    ```bash
+    git clone [https://github.com/your-username/your-repository-name.git](https://github.com/your-username/your-repository-name.git)
+    cd your-repository-name
     ```
 
-2.  **Download the Trained Model**
-    - The trained model is not stored in Git. You need to download it manually.
-    - **Click here to download `best.pt`:** [**(https://drive.google.com/file/d/1oGaK4ud2vf6qoZRzmIDYDX7pTa7-mB0A/view?usp=sharing)**]
-    - After downloading, place the `best.pt` file in the main project folder.
+2.  **Download the Model Files:**
+    Download the following files from Google Drive:
+    * **Model:** [`best.tflite`](https://drive.google.com/file/d/1kftLS0nU5wtZNnPN4UmRlFqD_a9qMeTQ/view?usp=sharing)
+    * **Labels:** [`labels.txt`](https://drive.google.com/file/d/1HaIAQlj3Ca95onRWogUazsPymph0Z8xc/view?usp=sharing)
 
-3.  **Install Python Dependencies**
-    - It's recommended to create a virtual environment first.
-    - Then, install the required packages:
-    ```sh
-    pip install -r requirements.txt
+3.  **Place the Files:**
+    Create a folder named `assets` in the root of the project (if it doesn't already exist). Place the `best.tflite` and `labels.txt` files inside this `assets` folder.
+
+    Your project structure should look like this:
+    ```
+    .
+    ├── android
+    ├── assets
+    │   ├── best.tflite   <-- Place here
+    │   └── labels.txt    <-- Place here
+    ├── ios
+    ├── lib
+    └── pubspec.yaml
     ```
 
-4.  **Run the Application**
-    ```sh
-    python webcam_depth_detector.py
+4.  **Run the App:**
+    Now you can fetch the dependencies and run the application.
+    ```bash
+    flutter pub get
+    flutter run
     ```
