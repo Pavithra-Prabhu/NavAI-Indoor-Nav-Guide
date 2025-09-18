@@ -1,4 +1,4 @@
-# Blind Assistant Flutter Project
+# NavAI-Indoor-nav-guide
 
 This project uses a TFLite model for real-time object detection.
 
