@@ -10,7 +10,7 @@ Before you can run the project, you need to download the required model and labe
 
 1.  **Clone the repository:**
     ```bash
-    git clone [https://github.com/your-username/your-repository-name.git](https://github.com/your-username/your-repository-name.git)
+    git clone https://github.com/ranirkini2004/NavAI-Indoor-nav-guide
     cd your-repository-name
     ```
 
