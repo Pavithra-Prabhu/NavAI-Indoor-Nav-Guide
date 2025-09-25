@@ -27,22 +27,31 @@ environment:
 # dependencies can be manually updated by changing the version numbers below to
 # the latest version available on pub.dev. To see which dependencies have newer
 # versions available, run `flutter pub outdated`.
+#dependencies:
+#  flutter:
+#    sdk: flutter
+#
+#  camera: ^0.10.5+9
+#  cupertino_icons: ^1.0.85
+#  flutter_tts: ^4.2.2
+#  image: ^4.1.7
+#  permission_handler: ^11.3.1
+#  speech_to_text: ^6.3.0
+#  tflite_flutter: ^0.11.0
+##  tflite_flutter_helper: ^0.3.1
+#  vector_math: ^2.1.4
+#  vibration: ^1.8.4
+#  sensors_plus: ^5.0.1
 dependencies:
   flutter:
     sdk: flutter
-
-  camera: ^0.10.5+9
-  cupertino_icons: ^1.0.8
-  flutter_tts: ^4.2.2
+  camera: ^0.11.0+1
   image: ^4.1.7
   permission_handler: ^11.3.1
-  speech_to_text: ^6.3.0
-  tflite_flutter: ^0.10.4
-#  tflite_flutter_helper: ^0.3.1
-  vector_math: ^2.1.4
-  vibration: ^1.8.4
-
-
+  speech_to_text: ^7.3.0
+  flutter_tts: ^4.0.2
+  tflite_flutter: ^0.11.0
+  sensors_plus: ^5.0.1 # Add this line
 
 dev_dependencies:
   flutter_test:
