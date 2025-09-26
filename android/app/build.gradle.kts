@@ -1,11 +1,3 @@
-import java.util.Properties
-
-val localProperties = Properties()
-val localPropertiesFile = rootProject.file("local.properties")
-if (localPropertiesFile.exists()) {
-    localPropertiesFile.inputStream().buffered().use { localProperties.load(it) }
-}
-
 plugins {
     id("com.android.application")
     id("kotlin-android")
@@ -16,7 +8,7 @@ plugins {
 android {
     namespace = "com.example.blind"
     compileSdk = flutter.compileSdkVersion
-    ndkVersion = "27.0.12077973"
+    ndkVersion = flutter.ndkVersion
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_11
@@ -32,10 +24,10 @@ android {
         applicationId = "com.example.blind"
         // You can update the following values to match your application needs.
         // For more information, see: https://flutter.dev/to/review-gradle-config.
-        minSdk = 27
+        minSdk = flutter.minSdkVersion
         targetSdk = flutter.targetSdkVersion
-        versionCode = localProperties.getProperty("flutter.versionCode")?.toInt() ?: 1
-        versionName = localProperties.getProperty("flutter.versionName") ?: "1.0"
+        versionCode = flutter.versionCode
+        versionName = flutter.versionName
     }
 
     buildTypes {

@@ -50,8 +50,11 @@ dependencies:
   permission_handler: ^11.3.1
   speech_to_text: ^7.3.0
   flutter_tts: ^4.0.2
+#  tflite_flutter: ^0.11.0
   tflite_flutter: ^0.11.0
   sensors_plus: ^5.0.1 # Add this line
+  #ar_flutter_plugin: ^0.7.3 # Check for the latest version
+
 
 dev_dependencies:
   flutter_test:
@@ -75,7 +78,10 @@ flutter:
   # the material Icons class.
   uses-material-design: true
   assets:
-    - assets/
+    - assets/best.tflite
+#    - assets/midas_v2_1_small.tflite
+    - assets/labels.txt
+    - assets/models/sphere.glb
 
   # To add assets to your application, add an assets section, like this:
   # assets:

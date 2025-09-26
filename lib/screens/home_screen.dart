@@ -17,8 +17,8 @@ class _HomeScreenState extends State<HomeScreen> {
   final FlutterTts tts = FlutterTts();
   final stt.SpeechToText _speech = stt.SpeechToText();
   bool _isListening = false;
-  bool _cameraOpened = false;
   String _recognizedWords = "";
+  bool _speechAvailable = false;
 
   @override
   void initState() {
@@ -29,30 +29,21 @@ class _HomeScreenState extends State<HomeScreen> {
   Future<void> _initialize() async {
     await [Permission.microphone, Permission.camera].request();
 
-    bool available = await _speech.initialize(
+    _speechAvailable = await _speech.initialize(
+      onError: (error) => debugPrint('Speech Error: $error'),
       onStatus: (status) {
-        if (status == stt.SpeechToText.notListeningStatus && !_cameraOpened) {
-          if (mounted) {
-            setState(() => _isListening = false);
-            Future.delayed(const Duration(milliseconds: 500), () {
-              _startListening();
-            });
-          }
-        }
-      },
-      onError: (errorNotification) {
-        debugPrint('Speech recognition error: $errorNotification');
-        if (mounted) {
-          setState(() => _isListening = false);
+        if (status == stt.SpeechToText.notListeningStatus) {
+          if (mounted) setState(() => _isListening = false);
         }
       },
     );
 
-    if (available) {
-      await speak("Say open camera to begin.");
+    if (_speechAvailable) {
+      await speak("Say open camera, or tap the screen to try again.");
       _startListening();
     } else {
       await speak("Speech recognition not available.");
+      setState(() {});
     }
   }
 
@@ -63,31 +54,33 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   void _startListening() {
-    if (!_isListening && mounted && !_cameraOpened) {
-      setState(() => _isListening = true);
-      _speech.listen(
-        onResult: (result) {
-          if (mounted) setState(() => _recognizedWords = result.recognizedWords);
+    if (!_speechAvailable || _isListening || !mounted) return;
 
-          // ⭐️ ADDED LOGIC: Check the command only when the user stops speaking
-          if (result.finalResult) {
-            if (result.recognizedWords.toLowerCase().contains("open camera")) {
-              // Correct command
-              _cameraOpened = true;
-              _speech.stop();
-              if (mounted) setState(() => _isListening = false);
-              _openCamera();
-            } else {
-              // Incorrect command
-              speak("Invalid command. Please say open camera.");
-            }
+    setState(() => _isListening = true);
+
+    _speech.listen(
+      onResult: (result) {
+        if (mounted) setState(() => _recognizedWords = result.recognizedWords);
+
+        if (result.finalResult) {
+          if (result.recognizedWords.toLowerCase().contains("open camera")) {
+            _speech.stop();
+            if (mounted) setState(() => _isListening = false);
+            _openCamera();
           }
-        },
-      );
-    }
+        }
+      },
+      listenFor: const Duration(seconds: 10), // Listen for up to 10 seconds
+    );
   }
 
   void _openCamera() {
+    // Stop listening before navigating away
+    if (_isListening) {
+      _speech.stop();
+      _isListening = false;
+    }
+
     if (widget.cameras.isNotEmpty) {
       Navigator.push(
         context,
@@ -95,9 +88,8 @@ class _HomeScreenState extends State<HomeScreen> {
           builder: (_) => CameraScreen(camera: widget.cameras.first),
         ),
       ).then((_) {
-        _cameraOpened = false;
-        speak("Say open camera to begin.");
-        _startListening();
+        // When user returns, re-initialize to be safe
+        _initialize();
       });
     } else {
       speak("No camera found on this device.");
@@ -107,42 +99,46 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   void dispose() {
     tts.stop();
-    _speech.cancel();
     _speech.stop();
+    _speech.cancel();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: Colors.black,
-      body: Center(
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Text(
-              _isListening ? "🎙️ Listening..." : "🛑 Waiting for command...",
-              style: const TextStyle(fontSize: 24, color: Colors.white),
-            ),
-            const SizedBox(height: 20),
-            const Text(
-              "Say 'open camera'",
-              style: TextStyle(
-                  fontSize: 28,
-                  color: Colors.greenAccent,
-                  fontWeight: FontWeight.bold),
-            ),
-            const SizedBox(height: 30),
-            if (_recognizedWords.isNotEmpty)
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 20.0),
-                child: Text(
-                  'Heard: "$_recognizedWords"',
-                  textAlign: TextAlign.center,
-                  style: const TextStyle(fontSize: 20, color: Colors.amberAccent),
-                ),
+    return GestureDetector(
+      // ✅ ADDED: Tap the screen to restart listening if it fails
+      onTap: _startListening,
+      child: Scaffold(
+        backgroundColor: Colors.black,
+        body: Center(
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Text(
+                _isListening ? "🎙 Listening..." : "🛑 Tap or Speak",
+                style: const TextStyle(fontSize: 24, color: Colors.white),
               ),
-          ],
+              const SizedBox(height: 20),
+              const Text(
+                "Say 'open camera'",
+                style: TextStyle(
+                    fontSize: 28,
+                    color: Colors.greenAccent,
+                    fontWeight: FontWeight.bold),
+              ),
+              const SizedBox(height: 30),
+              if (_recognizedWords.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 20.0),
+                  child: Text(
+                    'Heard: "$_recognizedWords"',
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(fontSize: 20, color: Colors.amberAccent),
+                  ),
+                ),
+            ],
+          ),
         ),
       ),
     );

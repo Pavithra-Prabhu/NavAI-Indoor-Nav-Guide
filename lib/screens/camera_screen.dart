@@ -30,15 +30,17 @@ class _CameraScreenState extends State<CameraScreen> {
   ReceivePort? _receivePort;
   SendPort? _sendPort;
   bool _isProcessing = false;
-  final Duration _throttleInterval = const Duration(seconds: 2);
+  // ✅ MODIFIED: Shortened the interval for a more responsive feel now that it's more efficient
+  final Duration _throttleInterval = const Duration(milliseconds: 1500);
   CameraImage? _latestImage;
   Timer? _processingTimer;
+  Timer? _failsafeTimer;
 
   StreamSubscription? _accelerometerSubscription;
   bool _isPhoneStable = true;
   Timer? _stabilityAlertTimer;
   bool _alertSpoken = false;
-  static const double _motionThreshold = 2.0;
+  static const double _motionThreshold = 2.5;
   bool _isPhoneTilted = false;
   static const double _tiltThreshold = 4.5;
 
@@ -57,17 +59,21 @@ class _CameraScreenState extends State<CameraScreen> {
     await _controller.initialize();
     speak("Camera opened.");
 
-    await _startProcessingIsolate();
+    try {
+      await _startProcessingIsolate();
 
-    if (mounted) {
-      _controller.startImageStream((image) {
-        _latestImage = image;
-      });
+      if (mounted) {
+        _controller.startImageStream((image) {
+          _latestImage = image;
+        });
+      }
+
+      _startSpeakTimer();
+      _initializeSensors();
+    } catch (e) {
+      debugPrint("--- FAILED TO INITIALIZE ISOLATE AND MODELS ---");
+      debugPrint("Error: $e");
     }
-
-    _startSpeakTimer();
-    _initializeSensors();
-    _startProcessingTimer();
   }
 
   void _startProcessingTimer() {
@@ -79,22 +85,26 @@ class _CameraScreenState extends State<CameraScreen> {
   }
 
   void _initializeSensors() {
-    _accelerometerSubscription = accelerometerEvents.listen((event) {
-      double magnitude = sqrt(event.x * event.x + event.y * event.y + event.z * event.z);
+    _accelerometerSubscription = accelerometerEventStream().listen((event) {
+      double magnitude =
+      sqrt(event.x * event.x + event.y * event.y + event.z * event.z);
       bool isCurrentlyStable = (magnitude - 9.8).abs() < _motionThreshold;
-      bool isCurrentlyTilted = (event.x).abs() > _tiltThreshold || (event.z).abs() > _tiltThreshold;
+      bool isCurrentlyTilted =
+          (event.x).abs() > _tiltThreshold || (event.z).abs() > _tiltThreshold;
 
-      if (_isPhoneStable != isCurrentlyStable || _isPhoneTilted != isCurrentlyTilted) {
-        setState(() {
-          _isPhoneStable = isCurrentlyStable;
-          _isPhoneTilted = isCurrentlyTilted;
-        });
+      if (_isPhoneStable != isCurrentlyStable ||
+          _isPhoneTilted != isCurrentlyTilted) {
+        if (mounted) {
+          setState(() {
+            _isPhoneStable = isCurrentlyStable;
+            _isPhoneTilted = isCurrentlyTilted;
+          });
+        }
       }
     });
 
     _stabilityAlertTimer = Timer.periodic(const Duration(seconds: 4), (timer) {
       if (_alertSpoken) return;
-
       if (!_isPhoneStable) {
         speak("Please hold phone steady");
         _alertSpoken = true;
@@ -111,35 +121,51 @@ class _CameraScreenState extends State<CameraScreen> {
 
   Future<void> _startProcessingIsolate() async {
     _receivePort = ReceivePort();
-    final modelData = await rootBundle.load('assets/best.tflite');
+    // ✅ MODIFIED: Only loading the YOLO model and labels now
+    final yoloModelData = await rootBundle.load('assets/best.tflite');
     final labelsData = await rootBundle.loadString('assets/labels.txt');
-    final labels = labelsData.split('\n').where((label) => label.isNotEmpty).toList();
+    final labels =
+    labelsData.split('\n').where((label) => label.isNotEmpty).toList();
 
     _processingIsolate = await Isolate.spawn(
       processingIsolateEntry,
       {
         'sendPort': _receivePort!.sendPort,
-        'modelData': modelData.buffer.asUint8List(),
+        'yoloModelData': yoloModelData.buffer.asUint8List(),
         'labels': labels,
       },
     );
 
     _receivePort!.listen((message) {
+      _failsafeTimer?.cancel();
       if (message is SendPort) {
         _sendPort = message;
+        if (_processingTimer == null) {
+          _startProcessingTimer();
+        }
       } else if (message is List<Map<String, dynamic>>) {
         if (mounted) setState(() => _recognitions = message);
         _isProcessing = false;
-      } else if (message is String && message.startsWith('Error')) {
-        debugPrint("Error from isolate: $message");
-        _isProcessing = false;
+      } else if (message is String) {
+        debugPrint("ISOLATE: $message");
+        if (message.startsWith('Error')) {
+          _isProcessing = false;
+        }
       }
     });
   }
 
   void _sendFrameToIsolate(CameraImage cameraImage) {
-    if (_sendPort != null && !_isProcessing && _isPhoneStable && !_isPhoneTilted) {
+    if (_sendPort != null && !_isProcessing) {
       _isProcessing = true;
+      _failsafeTimer = Timer(const Duration(seconds: 2), () {
+        if (mounted && _isProcessing) {
+          debugPrint("Failsafe triggered: Resetting processing flag.");
+          setState(() {
+            _isProcessing = false;
+          });
+        }
+      });
       _sendPort!.send({
         'width': cameraImage.width,
         'height': cameraImage.height,
@@ -150,21 +176,38 @@ class _CameraScreenState extends State<CameraScreen> {
     }
   }
 
+  // ✅ MODIFIED: Logic now uses bounding box area to determine proximity.
   void _startSpeakTimer() {
     _speakTimer = Timer.periodic(const Duration(seconds: 3), (timer) {
-      if (_recognitions != null && _recognitions!.isNotEmpty) {
-        _recognitions!.sort((a, b) => (b['confidence'] as double).compareTo(a['confidence'] as double));
-        final bestObject = _recognitions![0];
+      if (_recognitions == null || _recognitions!.isEmpty) return;
 
-        String label = bestObject['class'];
-        if (_recentlySpoken.containsKey(label) &&
-            DateTime.now().difference(_recentlySpoken[label]!) < const Duration(seconds: 6)) {
-          return;
-        }
+      // Sort by bounding box area to find the largest (closest) object
+      _recognitions!.sort((a, b) =>
+          (b['area'] as double).compareTo(a['area'] as double));
+      final closestObject = _recognitions![0];
 
-        speak(label);
-        _recentlySpoken[label] = DateTime.now();
+      String label = closestObject['class'];
+      double area = closestObject['area'];
+
+      if (_recentlySpoken.containsKey(label) &&
+          DateTime.now().difference(_recentlySpoken[label]!) <
+              const Duration(seconds: 6)) {
+        return;
       }
+
+      // Define an area threshold. You can TUNE this value.
+      // A good starting point is 15% of the total image area.
+      const double nearThreshold = 320 * 320 * 0.15;
+      String proximity;
+
+      if (area > nearThreshold) {
+        proximity = "is near";
+      } else {
+        proximity = "is far";
+      }
+
+      speak("$label $proximity");
+      _recentlySpoken[label] = DateTime.now();
     });
   }
 
@@ -174,6 +217,7 @@ class _CameraScreenState extends State<CameraScreen> {
     await tts.speak(text);
   }
 
+  // ✅ MODIFIED: Removed distance from the text on the box for a cleaner look.
   List<Widget> _renderBoxes() {
     if (_recognitions == null || !_controller.value.isInitialized) return [];
 
@@ -215,17 +259,23 @@ class _CameraScreenState extends State<CameraScreen> {
 
   @override
   void dispose() {
+    super.dispose();
     _accelerometerSubscription?.cancel();
     _stabilityAlertTimer?.cancel();
     _speakTimer?.cancel();
     _processingTimer?.cancel();
+    _failsafeTimer?.cancel();
     _receivePort?.close();
     _processingIsolate?.kill(priority: Isolate.immediate);
-    if(_controller.value.isInitialized) {
-      _controller.stopImageStream();
+
+    if (_controller.value.isInitialized) {
+      try {
+        _controller.stopImageStream();
+      } catch (e) {
+        debugPrint("Error stopping image stream during dispose: $e");
+      }
     }
     _controller.dispose();
-    super.dispose();
   }
 
   @override
@@ -234,20 +284,21 @@ class _CameraScreenState extends State<CameraScreen> {
     Color statusColor;
     if (!_isPhoneStable) {
       statusText = "Hold Steady";
-      statusColor = Colors.red.withOpacity(0.7);
+      statusColor = const Color.fromRGBO(244, 67, 54, 0.7);
     } else if (_isPhoneTilted) {
       statusText = "Hold Phone Straight";
-      statusColor = Colors.orange.withOpacity(0.7);
+      statusColor = const Color.fromRGBO(255, 152, 0, 0.7);
     } else {
       statusText = "Ready";
-      statusColor = Colors.green.withOpacity(0.7);
+      statusColor = const Color.fromRGBO(76, 175, 80, 0.7);
     }
 
     return Scaffold(
       body: FutureBuilder<void>(
         future: _initializeControllerFuture,
         builder: (context, snapshot) {
-          if (snapshot.connectionState == ConnectionState.done && _controller.value.isInitialized) {
+          if (snapshot.connectionState == ConnectionState.done &&
+              _controller.value.isInitialized) {
             return Stack(
               fit: StackFit.expand,
               children: [
@@ -257,7 +308,8 @@ class _CameraScreenState extends State<CameraScreen> {
                   alignment: Alignment.bottomCenter,
                   child: Container(
                     margin: const EdgeInsets.all(20),
-                    padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 16),
+                    padding: const EdgeInsets.symmetric(
+                        vertical: 8, horizontal: 16),
                     decoration: BoxDecoration(
                       color: statusColor,
                       borderRadius: BorderRadius.circular(20),
@@ -286,39 +338,47 @@ class _CameraScreenState extends State<CameraScreen> {
 // Isolate Code
 // ======================================================================
 
+// ✅ MODIFIED: Simplified to only handle the YOLO model.
 void processingIsolateEntry(Map<String, dynamic> initialData) async {
   final sendPort = initialData['sendPort'] as SendPort;
-  final modelData = initialData['modelData'] as Uint8List;
+  final yoloModelData = initialData['yoloModelData'] as Uint8List;
   final labels = initialData['labels'] as List<String>;
-  const int inputSize = 320;
-  const double confidenceThreshold = 0.5;
+
+  const int yoloInputSize = 320;
+  const double confidenceThreshold = 0.3;
 
   final isolateReceivePort = ReceivePort();
   sendPort.send(isolateReceivePort.sendPort);
 
   try {
-    final interpreter = Interpreter.fromBuffer(modelData);
+    final yoloInterpreter = Interpreter.fromBuffer(yoloModelData);
 
     await for (final dynamic message in isolateReceivePort) {
       if (message is Map<String, dynamic>) {
         final img.Image cameraImage = _convertRawImage(message);
+        final rotatedImage = img.copyRotate(cameraImage, angle: 90);
 
-        final img.Image resizedImage = img.copyResize(img.copyRotate(cameraImage, angle: 90), width: inputSize, height: inputSize);
-        final inputTensor = imageToFloat32List(resizedImage);
+        final img.Image yoloInputImage =
+        img.copyResize(rotatedImage, width: yoloInputSize, height: yoloInputSize);
+        final yoloInputTensor = imageToFloat32List(yoloInputImage);
+        final yoloOutputShape = yoloInterpreter.getOutputTensor(0).shape;
+        final yoloOutput = List.filled(yoloOutputShape.reduce((a, b) => a * b), 0.0)
+            .reshape(yoloOutputShape);
+        yoloInterpreter.run(yoloInputTensor.buffer.asUint8List(), yoloOutput);
 
-        final outputShape = interpreter.getOutputTensor(0).shape;
-        final output = List.filled(outputShape.reduce((a,b)=>a*b), 0.0).reshape(outputShape);
-
-        // TFLite interpreter expects a Uint8List buffer
-        interpreter.run(inputTensor.buffer.asUint8List(), output);
-
-        final List<Map<String, dynamic>> recognitions = processOutput(output, labels, confidenceThreshold, cameraImage.width, cameraImage.height);
+        // ✅ MODIFIED: This function now also calculates the bounding box area
+        final List<Map<String, dynamic>> recognitions = processYoloOutput(
+            yoloOutput,
+            labels,
+            confidenceThreshold,
+            rotatedImage.width,
+            rotatedImage.height);
 
         sendPort.send(recognitions);
       }
     }
   } catch (e) {
-    sendPort.send('Error: $e');
+    sendPort.send('Error in Isolate: $e');
   }
 }
 
@@ -337,9 +397,10 @@ Float32List imageToFloat32List(img.Image image) {
   return convertedBytes;
 }
 
-List<Map<String, dynamic>> processOutput(List<dynamic> output, List<String> labels, double confidenceThreshold, int originalImageWidth, int originalImageHeight) {
-  final transposedOutput = List.generate(
-      output[0][0].length,
+// ✅ MODIFIED: Now adds the 'area' of the bounding box to the results.
+List<Map<String, dynamic>> processYoloOutput(List<dynamic> output,
+    List<String> labels, double confidenceThreshold, int originalImageWidth, int originalImageHeight) {
+  final transposedOutput = List.generate(output[0][0].length,
           (i) => List.generate(output[0].length, (j) => output[0][j][i]));
 
   List<Map<String, dynamic>> recognitions = [];
@@ -369,6 +430,7 @@ List<Map<String, dynamic>> processOutput(List<dynamic> output, List<String> labe
         "class": labels[maxClassId],
         "confidence": maxScore,
         "box": [x1, y1, x2, y2],
+        "area": width * height, // Add the area for proximity checking
       });
     }
   }
