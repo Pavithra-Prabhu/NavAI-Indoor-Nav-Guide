@@ -9,7 +9,6 @@ DynamicLibrary _openNativeLib() {
   if (Platform.isAndroid) {
     return DynamicLibrary.open('libnavai_engine.so');
   } else if (Platform.isIOS) {
-    // When building for iOS, you'll pack the object into a framework. For now:
     return DynamicLibrary.process();
   } else {
     throw UnsupportedError('Unsupported platform');
@@ -28,8 +27,9 @@ typedef NativeSendFrame = void Function(Pointer<Uint8> data, int length, int wid
 typedef native_send_imu_t = Void Function(Float ax, Float ay, Float az, Float gx, Float gy, Float gz, Double timestamp);
 typedef NativeSendImu = void Function(double ax, double ay, double az, double gx, double gy, double gz, double timestamp);
 
-typedef native_get_pose_t = Void Function(Pointer<Float> out_xyz);
-typedef NativeGetPose = void Function(Pointer<Float> out_xyz);
+// ✅ MODIFIED: Changed to retrieve 4 floats
+typedef native_get_pose_t = Void Function(Pointer<Float> out_pose);
+typedef NativeGetPose = void Function(Pointer<Float> out_pose);
 
 // Look up functions
 final NativeInit nativeInit = _nativeLib.lookup<NativeFunction<native_init_t>>('native_init').asFunction();
@@ -45,6 +45,8 @@ void initNativeEngine() {
 /// Helper: send a Dart Uint8List (image bytes) to native memory and call native_send_frame
 void sendFrameToNative(Uint8List bytes, int width, int height, {int format = 0}) {
   final Pointer<Uint8> nativeBuf = malloc.allocate<Uint8>(bytes.length);
+  // This is slow. For production, you would want to pass the pointer
+  // directly without copying if possible.
   final Uint8List nativeList = nativeBuf.asTypedList(bytes.length);
   nativeList.setAll(0, bytes);
   nativeSendFrame(nativeBuf, bytes.length, width, height, format);
@@ -56,12 +58,22 @@ void sendImuToNative(double ax, double ay, double az, double gx, double gy, doub
   nativeSendImu(ax, ay, az, gx, gy, gz, timestamp);
 }
 
-/// Helper: get pose (returns a List<double> [x,y,z])
+/// ✅ MODIFIED: Helper: get pose (returns a List<double> [x, y, z, yaw])
 List<double> getPoseFromNative() {
-  final Pointer<Float> out = malloc.allocate<Float>(3 * sizeOf<Float>());
+  // Allocate memory for 4 floats (x, y, z, yaw)
+  const int poseSize = 4;
+  final Pointer<Float> out = malloc.allocate<Float>(poseSize * sizeOf<Float>());
   nativeGetPose(out);
-  final Float32List fl = out.asTypedList(3);
-  final List<double> pose = [fl[0].toDouble(), fl[1].toDouble(), fl[2].toDouble()];
+
+  // Read the 4 floats into a Dart list
+  final Float32List fl = out.asTypedList(poseSize);
+  final List<double> pose = [
+    fl[0].toDouble(),
+    fl[1].toDouble(),
+    fl[2].toDouble(),
+    fl[3].toDouble()
+  ];
+
   malloc.free(out);
   return pose;
 }
