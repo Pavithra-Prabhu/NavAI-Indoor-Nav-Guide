@@ -59,6 +59,7 @@ dependencies:
   url_launcher: ^6.3.1 # Check pub.dev for latest version
   shared_preferences: ^2.2.3 # Check pub.dev for latest version
   telephony: ^0.2.0 # Check pub.dev for latest version
+  flutter_phone_direct_caller: ^2.1.1 # Check pub.dev for latest
 
   #ar_flutter_plugin: ^0.7.3 # Check for the latest version
 
@@ -89,6 +90,7 @@ flutter:
     - assets/best.tflite
     #    - assets/midas_v2_1_small.tflite
     - assets/labels.txt
+    - assets/logo.png
 
 
   # To add assets to your application, add an assets section, like this:
