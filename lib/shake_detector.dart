@@ -3,17 +3,12 @@ import 'dart:async';
 import 'dart:math';
 import 'package:flutter/material.dart';
 import 'package:sensors_plus/sensors_plus.dart';
-// import 'package:url_launcher/url_launcher.dart'; // Not needed now
+// import 'package:url_launcher/url_launcher.dart'; // REMOVED
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:flutter_tts/flutter_tts.dart';
-// import 'package:flutter_sms/flutter_sms.dart'; // REMOVE
-import 'package:telephony/telephony.dart';     // ✅ ADD
+import 'package:telephony/telephony.dart';
 import 'package:permission_handler/permission_handler.dart';
-
-// Make sure Telephony instance is created outside the method if needed globally
-// Or create it locally as needed.
-final Telephony telephony = Telephony.instance;
-
+import 'package:flutter_phone_direct_caller/flutter_phone_direct_caller.dart'; // ✅ ADDED
 
 mixin ShakeDetectorMixin<T extends StatefulWidget> on State<T> {
   // ... (other mixin variables and methods remain the same) ...
@@ -25,6 +20,7 @@ mixin ShakeDetectorMixin<T extends StatefulWidget> on State<T> {
   final Duration _shakeWindow = const Duration(seconds: 3);
   final Duration _cooldown = const Duration(seconds: 10);
   final FlutterTts _tts = FlutterTts();
+  final Telephony _telephony = Telephony.instance;
 
   void initShakeDetector() {
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -52,7 +48,6 @@ mixin ShakeDetectorMixin<T extends StatefulWidget> on State<T> {
     _accelSubscription?.cancel();
     _accelSubscription = accelerometerEventStream().listen((event) {
       if (!mounted) return;
-
       double magnitude = sqrt(pow(event.x, 2) + pow(event.y, 2) + pow(event.z, 2));
       final now = DateTime.now();
       _accelerometerMagnitudes.add(magnitude);
@@ -60,7 +55,6 @@ mixin ShakeDetectorMixin<T extends StatefulWidget> on State<T> {
       if (_accelerometerMagnitudes.length > maxSamples) {
         _accelerometerMagnitudes = _accelerometerMagnitudes.sublist(_accelerometerMagnitudes.length - maxSamples);
       }
-
       int peakCount = 0;
       bool wasRising = false;
       final relevantMagnitudes = _accelerometerMagnitudes;
@@ -70,12 +64,10 @@ mixin ShakeDetectorMixin<T extends StatefulWidget> on State<T> {
         if (currentlyAbove && !previouslyAbove) { wasRising = true; }
         if (!currentlyAbove && wasRising) { peakCount++; wasRising = false; }
       }
-
       bool onCooldown = _lastShakeTime != null && now.difference(_lastShakeTime!) < _cooldown;
-
       if (peakCount >= _shakeCountThreshold && !onCooldown) {
-        debugPrint("Shake Detected via Mixin! Triggering contact...");
-        _triggerEmergencyContact(); // Call the updated method
+        debugPrint("Shake Detected via Mixin! Triggering emergency sequence...");
+        _triggerEmergencyContact();
         _lastShakeTime = now;
         _accelerometerMagnitudes.clear();
       } else if (peakCount >= _shakeCountThreshold && onCooldown) {
@@ -88,13 +80,12 @@ mixin ShakeDetectorMixin<T extends StatefulWidget> on State<T> {
     debugPrint("Shake detector started listening.");
   }
 
-
-  // ✅ UPDATED: Uses the 'telephony' package to send directly
+  // ✅ UPDATED: Uses flutter_phone_direct_caller for the call part
   Future<void> _triggerEmergencyContact() async {
     final prefs = await SharedPreferences.getInstance();
     final String? caregiverNumber = prefs.getString('caregiver_number');
 
-    debugPrint("Attempting to trigger emergency via Mixin (Telephony). Caregiver Number: $caregiverNumber");
+    debugPrint("Attempting hybrid emergency. Caregiver: $caregiverNumber");
 
     if (caregiverNumber == null || caregiverNumber.isEmpty) {
       await _speak("Emergency number not set. Please set it in settings.");
@@ -102,42 +93,66 @@ mixin ShakeDetectorMixin<T extends StatefulWidget> on State<T> {
       return;
     }
 
-    String message = "Emergency alert! Need assistance."; // The message
-    // TODO: Optionally add location data
+    // --- 1. Check ALL Required Permissions ---
+    var smsStatus = await Permission.sms.status;
+    var phoneStatus = await Permission.phone.status;
 
-    // --- SMS Permission Check (Still needed) ---
-    var status = await Permission.sms.status;
-    if (!status.isGranted) {
-      debugPrint("SMS permission not granted. Requesting...");
-      status = await Permission.sms.request();
-      if (!status.isGranted) {
-        await _speak("SMS permission denied. Cannot send emergency message.");
-        debugPrint("SMS permission denied after request.");
+    if (!smsStatus.isGranted || !phoneStatus.isGranted) {
+      debugPrint("Requesting SMS and Phone permissions...");
+      Map<Permission, PermissionStatus> statuses = await [
+        Permission.sms,
+        Permission.phone,
+      ].request();
+
+      if (statuses[Permission.sms] != PermissionStatus.granted || statuses[Permission.phone] != PermissionStatus.granted) {
+        await _speak("SMS and Phone permissions are required to send emergency alerts.");
+        debugPrint("Permissions denied. Aborting emergency action.");
         return;
       }
-      debugPrint("SMS permission granted.");
     }
-    // --- End Permission Check ---
+    debugPrint("SMS and Phone permissions are granted.");
 
     // Clean the number
     final String cleanedNumber = caregiverNumber.replaceAll(RegExp(r'[^0-9+]'), '');
 
-    await _speak("Emergency detected. Sending message to caregiver."); // Announce action
+    await _speak("Emergency detected. Sending alert and calling caregiver.");
 
+    // --- 2. Send the Automated SMS (using telephony) ---
+    String message = "Emergency alert from NavAI. User triggered alert, may be unresponsive. Please call back or check on them.";
+    // TODO: Add location data if available
+
+    bool smsSentSuccessfully = false; // Flag to track SMS status
     try {
-      // Send SMS directly using telephony
-      await telephony.sendSms(
+      await _telephony.sendSms(
         to: cleanedNumber,
         message: message,
-        isMultipart: true, // Allows longer messages if needed
+        isMultipart: true,
       );
       debugPrint("Telephony: SMS send initiated to $cleanedNumber.");
-      // Confirmation is harder as sending happens in background. Assume initiated.
-      // await _speak("Message sending initiated.");
+      smsSentSuccessfully = true; // Assume initiated if no immediate error
+    } catch (e) {
+      debugPrint("Error sending SMS using telephony: $e");
+      await _speak("Error sending SMS alert."); // Inform user about SMS failure
+      // Continue to call anyway
+    }
 
-    } catch (error) {
-      await _speak("Error sending emergency message.");
-      debugPrint("Error sending SMS using telephony: $error");
+    // --- 3. Initiate the Direct Call ---
+    // Add a short delay AFTER attempting SMS
+    await Future.delayed(const Duration(seconds: 3));
+
+    try {
+      // Use flutter_phone_direct_caller to initiate the call directly
+      bool? called = await FlutterPhoneDirectCaller.callNumber(cleanedNumber);
+      debugPrint("Direct call initiated to $cleanedNumber. Success flag: $called");
+      if (called != true) {
+        // This might happen if the OS blocks it, or number is invalid
+        await _speak("Could not initiate phone call automatically.");
+      }
+      // No need to check canLaunchUrl for direct caller
+
+    } catch (e) {
+      await _speak("Error making emergency call.");
+      debugPrint("Error using FlutterPhoneDirectCaller: $e");
     }
   }
 }
