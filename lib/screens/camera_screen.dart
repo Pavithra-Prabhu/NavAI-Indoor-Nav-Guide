@@ -10,11 +10,7 @@ import 'package:flutter_tts/flutter_tts.dart';
 import 'package:sensors_plus/sensors_plus.dart';
 import 'package:image/image.dart' as img;
 import 'package:tflite_flutter/tflite_flutter.dart';
-
 import '../shake_detector.dart'; // ✅ Import the mixin
-
-import 'native_bridge.dart' as nativeBridge;
-
 
 class CameraScreen extends StatefulWidget {
   final CameraDescription camera;
@@ -28,7 +24,6 @@ class CameraScreen extends StatefulWidget {
 class _CameraScreenState extends State<CameraScreen> with ShakeDetectorMixin { // ✅ Use the mixin
   late CameraController _controller;
   late Future<void> _initializeControllerFuture;
-
   final FlutterTts tts = FlutterTts(); // Keep TTS for non-mixin speech
 
   List<Map<String, dynamic>>? _recognitions;
@@ -52,11 +47,6 @@ class _CameraScreenState extends State<CameraScreen> with ShakeDetectorMixin { /
   bool _isPhoneTilted = false;
   static const double _tiltThreshold = 4.5;
 
-
-  // Native pose data
-  List<double> _pose = [0.0, 0.0, 0.0];
-  Timer? _poseTimer;
-
   @override
   void initState() {
     super.initState();
@@ -69,12 +59,7 @@ class _CameraScreenState extends State<CameraScreen> with ShakeDetectorMixin { /
   Future<void> _initializeCamera() async {
     _controller = CameraController(widget.camera, ResolutionPreset.medium, enableAudio: false);
     await _controller.initialize();
-
-
-    speak("Camera opened");
-
-    nativeBridge.initNativeEngine();
-
+    speak("Camera opened"); // Using local speak
 
     try {
       await _startProcessingIsolate();
@@ -82,21 +67,11 @@ class _CameraScreenState extends State<CameraScreen> with ShakeDetectorMixin { /
       if (mounted) {
         _controller.startImageStream((image) {
           _latestImage = image;
-
-          final double now = DateTime.now().millisecondsSinceEpoch.toDouble() / 1000.0;
-          nativeBridge.sendImuToNative(0.0, 0.0, 9.8, 0.0, 0.0, 0.0, now);
         });
       }
 
       _startSpeakTimer();
       _initializeSensors(); // Keep initializing sensors for tilt/stability display
-
-
-      // Get native pose regularly
-      _poseTimer = Timer.periodic(const Duration(seconds: 2), (timer) {
-        final p = nativeBridge.getPoseFromNative();
-        setState(() => _pose = p);
-      });
 
     } catch (e) {
       debugPrint("Camera init failed: $e");
@@ -109,7 +84,6 @@ class _CameraScreenState extends State<CameraScreen> with ShakeDetectorMixin { /
     _accelerometerSubscription?.cancel(); // Cancel previous if any
     _accelerometerSubscription = accelerometerEventStream().listen((event) {
       double magnitude = sqrt(event.x * event.x + event.y * event.y + event.z * event.z);
-
       bool isCurrentlyStable = (magnitude - 9.8).abs() < _motionThreshold;
       bool isCurrentlyTiltedSideways = (event.x).abs() > _tiltThreshold;
 
@@ -121,7 +95,6 @@ class _CameraScreenState extends State<CameraScreen> with ShakeDetectorMixin { /
           });
         }
       }
-
     });
 
     _stabilityAlertTimer?.cancel(); // Cancel previous if any
@@ -136,8 +109,9 @@ class _CameraScreenState extends State<CameraScreen> with ShakeDetectorMixin { /
       }
     });
 
-
-
+    // Reset alert flag periodically
+    Timer.periodic(const Duration(seconds: 5), (timer) => _alertSpoken = false);
+  }
 
   Future<void> _startProcessingIsolate() async {
     _receivePort = ReceivePort();
@@ -154,7 +128,6 @@ class _CameraScreenState extends State<CameraScreen> with ShakeDetectorMixin { /
       _failsafeTimer?.cancel();
       if (msg is SendPort) {
         _sendPort = msg;
-
         if (_processingTimer == null) {
           _startProcessingTimer();
         }
@@ -166,15 +139,12 @@ class _CameraScreenState extends State<CameraScreen> with ShakeDetectorMixin { /
         _isProcessing = false;
       } else if (msg is String) {
         // debugPrint("ISOLATE: $msg");
-
       }
     });
   }
 
   void _startProcessingTimer() {
-
     _processingTimer ??= Timer.periodic(_throttleInterval, (timer) {
-
       if (_latestImage != null && !_isProcessing) _sendFrameToIsolate(_latestImage!);
     });
   }
@@ -182,14 +152,12 @@ class _CameraScreenState extends State<CameraScreen> with ShakeDetectorMixin { /
   void _sendFrameToIsolate(CameraImage img) {
     if (_sendPort == null || _isProcessing) return;
     _isProcessing = true;
-
     _failsafeTimer = Timer(const Duration(seconds: 3), () {
       if (mounted && _isProcessing) {
         debugPrint("Failsafe triggered: Resetting processing flag.");
         _isProcessing = false;
       }
     });
-
     _sendPort!.send({
       'width': img.width,
       'height': img.height,
@@ -201,53 +169,42 @@ class _CameraScreenState extends State<CameraScreen> with ShakeDetectorMixin { /
 
   void _startSpeakTimer() {
     _speakTimer = Timer.periodic(const Duration(seconds: 3), (timer) async {
-
       if (!mounted || _recognitions == null || _recognitions!.isEmpty) return;
-
 
       _recognitions!.sort((a, b) => (b['area'] as double).compareTo(a['area'] as double));
       final obj = _recognitions!.first;
       final label = obj['class'];
       final box = obj['box'];
 
-
       double frameW = _controller.value.isInitialized ? _controller.value.previewSize!.height : 320.0;
       double frameH = _controller.value.isInitialized ? _controller.value.previewSize!.width : 240.0;
-
 
       double x1 = box[0], y1 = box[1], x2 = box[2], y2 = box[3];
       double objW = x2 - x1;
       double objH = y2 - y1;
       double objArea = objW * objH;
       double totalArea = frameW * frameH;
-
       double areaRatio = (totalArea > 0) ? (objArea / totalArea) : 0.0;
-
       double centerX = (x1 + x2) / 2;
 
       if (_recentlySpoken.containsKey(label) &&
           DateTime.now().difference(_recentlySpoken[label]!) < const Duration(seconds: 5)) return;
 
       String distanceDesc;
-
-      double zDist = _pose[2];
-      if (areaRatio > 0.6 || zDist < 0.6) {
+      if (areaRatio > 0.5) {
         distanceDesc = "very close, please stop";
-      } else if (areaRatio > 0.3 || zDist < 1.0) {
+      } else if (areaRatio > 0.25) {
         distanceDesc = "close ahead";
-      } else if (areaRatio > 0.1 || zDist < 2.5) {
-
+      } else if (areaRatio > 0.08) {
         distanceDesc = "at medium distance";
       } else {
         distanceDesc = "far ahead";
       }
 
-
       String direction;
       double centerZoneWidth = frameW * 0.4;
       double leftBoundary = (frameW / 2) - (centerZoneWidth / 2);
       double rightBoundary = (frameW / 2) + (centerZoneWidth / 2);
-
 
       if (centerX < leftBoundary) {
         direction = "on your left";
@@ -256,36 +213,6 @@ class _CameraScreenState extends State<CameraScreen> with ShakeDetectorMixin { /
       } else {
         direction = "in front of you";
       }
-
-
-      // ✅ Navigation guidance based on both
-      String action;
-      if (distanceDesc.contains("very close")) {
-        action = "Stop immediately.";
-      } else if (distanceDesc.contains("close")) {
-        if (direction.contains("left")) {
-          action = "Move slightly right.";
-        } else if (direction.contains("right")) {
-          action = "Move slightly left.";
-        } else {
-          action = "Slow down and move carefully.";
-        }
-      } else if (distanceDesc.contains("medium")) {
-        if (direction.contains("front")) {
-          action = "You can go straight.";
-        } else if (direction.contains("left")) {
-          action = "You can go slightly right.";
-        } else {
-          action = "You can go slightly left.";
-        }
-      } else {
-        action = "Path is clear, you can go straight.";
-      }
-
-      String finalCommand = "$label is $direction and $distanceDesc. $action";
-      debugPrint("🗣️ $finalCommand");
-      await speak(finalCommand);
-
 
       String action;
       if (distanceDesc.contains("very close")) {
@@ -330,7 +257,6 @@ class _CameraScreenState extends State<CameraScreen> with ShakeDetectorMixin { /
 
     return _recognitions!.map((re) {
       final box = re['box'] as List;
-
       final double screenW = screenSize.width;
       final double screenH = screenSize.height;
 
@@ -347,7 +273,6 @@ class _CameraScreenState extends State<CameraScreen> with ShakeDetectorMixin { /
       if (constrainedWidth <= 0 || constrainedHeight <= 0) {
         return Container();
       }
-
 
       return Positioned(
         left: constrainedLeft,
@@ -371,10 +296,8 @@ class _CameraScreenState extends State<CameraScreen> with ShakeDetectorMixin { /
 
   @override
   void dispose() {
-
     cancelShakeDetector(); // ✅ Cancel the mixin's detector
     _accelerometerSubscription?.cancel(); // Also cancel local sensor subscription
-
     _stabilityAlertTimer?.cancel();
     _speakTimer?.cancel();
     _processingTimer?.cancel();
@@ -382,16 +305,15 @@ class _CameraScreenState extends State<CameraScreen> with ShakeDetectorMixin { /
 
     _receivePort?.close();
     _processingIsolate?.kill(priority: Isolate.immediate);
+
     if (_controller.value.isInitialized) {
       try {
-
         Future.value(_controller.stopImageStream());
       } catch (e) {
         debugPrint("Error stopping image stream: $e");
       }
     }
     Future.delayed(const Duration(milliseconds: 100), () => _controller.dispose());
-
 
     super.dispose();
   }
@@ -403,12 +325,10 @@ class _CameraScreenState extends State<CameraScreen> with ShakeDetectorMixin { /
     if (!_isPhoneStable) {
       status = "Hold Steady";
       color = Colors.redAccent;
-
     } else if (_isPhoneTilted) { // Sideways tilt
       status = "Hold Straight";
       color = Colors.orangeAccent;
     } else { // Stable and not tilted sideways
-
       status = "Ready";
       color = Colors.green;
     }
@@ -428,22 +348,14 @@ class _CameraScreenState extends State<CameraScreen> with ShakeDetectorMixin { /
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-
-                      Text(
-                        "Pose: x=${_pose[0].toStringAsFixed(2)} y=${_pose[1].toStringAsFixed(2)} z=${_pose[2].toStringAsFixed(2)}",
-                        style: const TextStyle(color: Colors.white, fontSize: 16),
-                      ),
-
                       const SizedBox(height: 6),
                       Container(
                         margin: const EdgeInsets.all(16),
                         padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 16),
-
                         decoration: BoxDecoration(
                             color: color.withOpacity(0.8), // Using non-deprecated opacity
                             borderRadius: BorderRadius.circular(20)
                         ),
-
                         child: Text(status, style: const TextStyle(color: Colors.white, fontSize: 18)),
                       ),
                     ],
@@ -462,9 +374,7 @@ class _CameraScreenState extends State<CameraScreen> with ShakeDetectorMixin { /
 }
 
 // ===============================================================
-
 // Isolate code (no changes here)
-
 // ===============================================================
 void processingIsolateEntry(Map<String, dynamic> init) async {
   final sendPort = init['sendPort'] as SendPort;
@@ -494,15 +404,12 @@ void processingIsolateEntry(Map<String, dynamic> init) async {
     }
   } catch (e) {
     sendPort.send('Error in isolate: $e');
-
   } finally {
     isolateReceive.close();
-
   }
 }
 
 Float32List imageToFloat32List(img.Image image) {
-
   var buffer = Float32List(1 * image.height * image.width * 3);
   var bufferView = Float32List.view(buffer.buffer);
   int pixelIndex = 0;
@@ -512,7 +419,6 @@ Float32List imageToFloat32List(img.Image image) {
       bufferView[pixelIndex++] = pixel.r / 255.0;
       bufferView[pixelIndex++] = pixel.g / 255.0;
       bufferView[pixelIndex++] = pixel.b / 255.0;
-
     }
   }
   return buffer;
@@ -520,7 +426,6 @@ Float32List imageToFloat32List(img.Image image) {
 
 List<Map<String, dynamic>> processYoloOutput(List<dynamic> output, List<String> labels,
     double conf, int w, int h) {
-
   if (output.isEmpty || output[0].isEmpty || output[0][0].isEmpty) {
     return [];
   }
@@ -531,9 +436,7 @@ List<Map<String, dynamic>> processYoloOutput(List<dynamic> output, List<String> 
   for (final box in transposed) {
     double maxScore = 0.0;
     int clsId = -1;
-
     if (box.length <= 4) { continue; }
-
 
     for (int i = 4; i < box.length; i++) {
       if (box[i] > maxScore) {
@@ -541,28 +444,23 @@ List<Map<String, dynamic>> processYoloOutput(List<dynamic> output, List<String> 
         clsId = i - 4;
       }
     }
-
     if (maxScore > conf && clsId >= 0 && clsId < labels.length) {
-
       final cx = box[0] * w;
       final cy = box[1] * h;
       final bw = box[2] * w;
       final bh = box[3] * h;
-
       if (bw <= 0 || bh <= 0) { continue; }
 
       results.add({
         "class": labels[clsId],
         "confidence": maxScore,
         "box": [max<double>(0.0, (cx - bw / 2).toDouble()), max<double>(0.0, (cy - bh / 2).toDouble()), min<double>(w.toDouble(), (cx + bw / 2).toDouble()), min<double>(h.toDouble(), (cy + bh / 2).toDouble())],
-
         "area": bw * bh,
       });
     }
   }
   return results;
 }
-
 
 img.Image _convertRawImage(Map<String, dynamic> data) {
   final W = data['width'] as int;
@@ -598,11 +496,8 @@ img.Image _convertRawImage(Map<String, dynamic> data) {
       int g = (yValue - 0.39465 * uValue - 0.58060 * vValue + 0.5).round().clamp(0, 255);
       int b = (yValue + 2.03211 * uValue + 0.5).round().clamp(0, 255);
 
-
       image.setPixelRgb(x, y, r, g, b);
     }
   }
   return image;
-
 }
-
