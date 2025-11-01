@@ -252,22 +252,80 @@ class _CameraScreenState extends State<CameraScreen> with ShakeDetectorMixin {
   }
 
   // === Speak timer (direction-aware) ===
+  // === Speak timer (direction-aware, queued, non-overlapping) ===
   void _startSpeakTimer() {
+    bool _isSpeaking = false;
+    final List<Map<String, dynamic>> _speechQueue = [];
+    final Duration _repeatSuppress = const Duration(seconds: 5);
+    final int _maxObjectsToAnnounce = 2;
+
+    Future<void> processSpeechQueue() async {
+      if (_isSpeaking || _speechQueue.isEmpty) return;
+      _isSpeaking = true;
+
+      final item = _speechQueue.removeAt(0);
+      final key = item['key'] as String;
+      final params = Map<String, String>.from(item['params'] as Map);
+      final labels = List<String>.from(item['labels'] as List);
+
+      try {
+        final speakFuture = _ttsService.speak(key, params);
+        if (speakFuture is Future) {
+          await speakFuture.timeout(const Duration(seconds: 8), onTimeout: () {});
+        } else {
+          final words = params.values.join(' ').split(RegExp(r'\s+')).length;
+          final est = Duration(milliseconds: min(8000, 250 * words));
+          await Future.delayed(est);
+        }
+        final now = DateTime.now();
+        for (final l in labels) {
+          _recentlySpoken[l] = now;
+        }
+      } catch (e) {
+        debugPrint("TTS speak error: $e");
+      } finally {
+        _isSpeaking = false;
+        await Future.delayed(const Duration(milliseconds: 200));
+        processSpeechQueue();
+      }
+    }
+
+    void enqueueSpeak(String key, Map<String, String> params, List<String> labelsAnnounced) {
+      _speechQueue.add({
+        'key': key,
+        'params': params,
+        'labels': labelsAnnounced,
+      });
+      processSpeechQueue();
+    }
+
+    _speakTimer?.cancel();
     _speakTimer = Timer.periodic(const Duration(seconds: 3), (timer) async {
       if (!mounted || _recognitions == null || _recognitions!.isEmpty) return;
 
       _recognitions!.sort((a, b) => (b['area'] as double).compareTo(a['area'] as double));
-      final obj = _recognitions!.first;
-      final box = obj['box'];
-      final label = obj['class'] as String; // This is the English label
+      final now = DateTime.now();
 
+      final announced = <String>{};
+      final topObjects = <Map<String, dynamic>>[];
+      for (var o in _recognitions!) {
+        final label = (o['class'] as String).trim();
+        if (label.isEmpty) continue;
+        if (announced.contains(label)) continue;
+        final last = _recentlySpoken[label];
+        if (last != null && now.difference(last) < _repeatSuppress) continue;
+        announced.add(label);
+        topObjects.add(o);
+        if (topObjects.length >= _maxObjectsToAnnounce) break;
+      }
+
+      if (topObjects.isEmpty) return;
+
+      final first = topObjects[0];
+      final box = first['box'] as List;
       double frameW = _controller.value.previewSize?.height ?? 320.0;
       double x1 = box[0], x2 = box[2];
       double centerX = (x1 + x2) / 2;
-
-      String lang = _settings.shortLanguageCode; // Use language from provider
-
-      // Direction logic
       String positionKey;
       if (centerX < frameW * 0.33) {
         positionKey = "left";
@@ -298,21 +356,31 @@ class _CameraScreenState extends State<CameraScreen> with ShakeDetectorMixin {
         actionKey = "clearAction";
       }
 
-      // === LOCALIZATION ===
-      String localizedLabel = _localization.getLabel(label, lang);
-      String localizedPosition = _localization.get(positionKey, lang);
-      String localizedDistance = _localization.get(distanceKey, lang);
-      String localizedAction = _localization.get(actionKey, lang);
+      String lang = _settings.shortLanguageCode;
+      final localizedLabel0 = _localization.getLabel(first['class'] as String, lang);
+      final localizedPosition0 = _localization.get(positionKey, lang);
+      final localizedDistance0 = _localization.get(distanceKey, lang);
 
-      // Speak using the 'detectionAlert' key
-      await _ttsService.speak('detectionAlert', {
-        'label': localizedLabel,
-        'distance': localizedDistance,
-        'position': localizedPosition,
+      String combinedLabel = localizedLabel0;
+      if (topObjects.length > 1) {
+        final second = topObjects[1];
+        final localizedLabel1 = _localization.getLabel(second['class'] as String, lang);
+        combinedLabel = "$localizedLabel0 and $localizedLabel1";
+      }
+
+      final localizedAction = _localization.get(actionKey, lang);
+
+      final params = {
+        'label': combinedLabel,
+        'distance': localizedDistance0,
+        'position': localizedPosition0,
         'action': localizedAction,
-      });
+      };
+
+      enqueueSpeak('detectionAlert', params, topObjects.map((o) => o['class'] as String).toList());
     });
   }
+
 
   // === Render Boxes ===
   List<Widget> _renderBoxes() {
