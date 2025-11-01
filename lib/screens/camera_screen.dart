@@ -6,12 +6,18 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:camera/camera.dart';
-import 'package:flutter_tts/flutter_tts.dart';
+// import 'package:flutter_tts/flutter_tts.dart'; // Removed
 import 'package:sensors_plus/sensors_plus.dart';
 import 'package:image/image.dart' as img;
 import 'package:tflite_flutter/tflite_flutter.dart';
+import 'package:provider/provider.dart'; // Added
 import '../shake_detector.dart';
 import 'native_bridge.dart' as nativeBridge;
+
+// Added imports for services and provider
+import '../services/tts_service.dart';
+import '../services/localization_service.dart';
+import '../providers/settings_provider.dart';
 
 class CameraScreen extends StatefulWidget {
   final CameraDescription camera;
@@ -24,7 +30,11 @@ class CameraScreen extends StatefulWidget {
 class _CameraScreenState extends State<CameraScreen> with ShakeDetectorMixin {
   late CameraController _controller;
   late Future<void> _initializeControllerFuture;
-  final FlutterTts tts = FlutterTts();
+
+  // --- Service variables ---
+  late TtsService _ttsService;
+  late LocalizationService _localization;
+  late SettingsProvider _settings;
 
   List<Map<String, dynamic>>? _recognitions;
   Timer? _speakTimer;
@@ -62,9 +72,22 @@ class _CameraScreenState extends State<CameraScreen> with ShakeDetectorMixin {
   @override
   void initState() {
     super.initState();
+    // Note: Services are initialized in didChangeDependencies
     _initializeControllerFuture = _initializeCamera();
     initShakeDetector();
     initDqnInterpreter();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    // Initialize services here, as context is available
+    _ttsService = Provider.of<TtsService>(context);
+    _localization = Provider.of<LocalizationService>(context);
+    _settings = Provider.of<SettingsProvider>(context, listen: false); // No need to listen
+
+    // Pass language to shake detector
+    setShakeDetectorLanguage(_settings.shortLanguageCode, _settings.languageCode);
   }
 
   // === DQN init ===
@@ -97,7 +120,13 @@ class _CameraScreenState extends State<CameraScreen> with ShakeDetectorMixin {
   Future<void> _initializeCamera() async {
     _controller = CameraController(widget.camera, ResolutionPreset.medium, enableAudio: false);
     await _controller.initialize();
-    speak("Camera opened");
+
+    // Use service
+    // Wait for services to be ready before speaking
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _ttsService.speak('cameraOpened');
+    });
+
     nativeBridge.initNativeEngine();
 
     try {
@@ -130,7 +159,9 @@ class _CameraScreenState extends State<CameraScreen> with ShakeDetectorMixin {
       if (_controller.value.isInitialized) {
         await _controller.setFlashMode(on ? FlashMode.torch : FlashMode.off);
         setState(() => _torchOn = on);
-        if (on) speak("Low light detected. Turning on flashlight.");
+        if (on) {
+          _ttsService.speak('torchOn'); // Use key
+        }
       }
     } catch (e) {
       debugPrint("⚠️ Flashlight error: $e");
@@ -228,59 +259,59 @@ class _CameraScreenState extends State<CameraScreen> with ShakeDetectorMixin {
       _recognitions!.sort((a, b) => (b['area'] as double).compareTo(a['area'] as double));
       final obj = _recognitions!.first;
       final box = obj['box'];
-      final label = obj['class'];
+      final label = obj['class'] as String; // This is the English label
 
       double frameW = _controller.value.previewSize?.height ?? 320.0;
       double x1 = box[0], x2 = box[2];
       double centerX = (x1 + x2) / 2;
 
+      String lang = _settings.shortLanguageCode; // Use language from provider
+
       // Direction logic
-      String position;
+      String positionKey;
       if (centerX < frameW * 0.33) {
-        position = "left";
+        positionKey = "left";
       } else if (centerX > frameW * 0.66) {
-        position = "right";
+        positionKey = "right";
       } else {
-        position = "center";
+        positionKey = "center";
       }
 
       double widthRatio = (x2 - x1) / frameW;
-      String distance;
+      String distanceKey;
       if (widthRatio > 0.5) {
-        distance = "very near";
+        distanceKey = "very near";
       } else if (widthRatio > 0.3) {
-        distance = "near";
+        distanceKey = "near";
       } else {
-        distance = "ahead";
+        distanceKey = "ahead";
       }
 
-      String action;
-      if (distance == "very near") {
-        action = "Stop immediately";
-      } else if (position == "left") {
-        action = "Move slightly right";
-      } else if (position == "right") {
-        action = "Move slightly left";
+      String actionKey;
+      if (distanceKey == "very near") {
+        actionKey = "stopAction";
+      } else if (positionKey == "left") {
+        actionKey = "moveRightAction";
+      } else if (positionKey == "right") {
+        actionKey = "moveLeftAction";
       } else {
-        action = "Path clear, move forward";
+        actionKey = "clearAction";
       }
 
-      String sentence = "$label detected $distance on your $position. $action.";
-      debugPrint("🗣️ $sentence");
-      await speak(sentence);
+      // === LOCALIZATION ===
+      String localizedLabel = _localization.getLabel(label, lang);
+      String localizedPosition = _localization.get(positionKey, lang);
+      String localizedDistance = _localization.get(distanceKey, lang);
+      String localizedAction = _localization.get(actionKey, lang);
+
+      // Speak using the 'detectionAlert' key
+      await _ttsService.speak('detectionAlert', {
+        'label': localizedLabel,
+        'distance': localizedDistance,
+        'position': localizedPosition,
+        'action': localizedAction,
+      });
     });
-  }
-
-  Future<void> speak(String text) async {
-    try {
-      await tts.awaitSpeakCompletion(true);
-      await tts.setLanguage("en-US");
-      await tts.setSpeechRate(0.5);
-      await tts.setPitch(1.0);
-      await tts.speak(text);
-    } catch (e) {
-      debugPrint("❌ TTS error: $e");
-    }
   }
 
   // === Render Boxes ===
@@ -337,14 +368,18 @@ class _CameraScreenState extends State<CameraScreen> with ShakeDetectorMixin {
   Widget build(BuildContext context) {
     String status;
     Color color;
+
+    // Get lang code from provider so the UI text rebuilds on change
+    String lang = Provider.of<SettingsProvider>(context).shortLanguageCode;
+
     if (!_isPhoneStable) {
-      status = "Hold Steady";
+      status = _localization.get('statusSteady', lang); // Localize
       color = Colors.redAccent;
     } else if (_isPhoneTilted) {
-      status = "Hold Straight";
+      status = _localization.get('statusStraight', lang); // Localize
       color = Colors.orangeAccent;
     } else {
-      status = "Ready";
+      status = _localization.get('statusReady', lang); // Localize
       color = Colors.green;
     }
 
@@ -393,6 +428,8 @@ class _CameraScreenState extends State<CameraScreen> with ShakeDetectorMixin {
 }
 
 // ======================= YOLO isolate helper functions =======================
+// This entire section is UNCHANGED.
+// ===========================================================================
 void processingIsolateEntry(Map<String, dynamic> init) async {
   final sendPort = init['sendPort'] as SendPort;
   final yoloModelData = init['yoloModelData'] as Uint8List;

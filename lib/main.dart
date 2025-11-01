@@ -1,23 +1,46 @@
+// lib/main.dart
 import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
 import 'package:camera/camera.dart';
-import 'screens/home_screen.dart';
-import 'screens/splash_screen.dart'; // ✅ Import SplashScreen
 
-List<CameraDescription> cameras = []; // Keep camera list global or pass differently
+// Import your new files
+import 'providers/settings_provider.dart';
+import 'services/localization_service.dart';
+import 'services/tts_service.dart';
+
+// Import your screen
+import 'screens/home_screen.dart'; // We start with home screen now
+
+List<CameraDescription> cameras = [];
 
 Future<void> main() async {
-  // Ensure Flutter bindings are initialized
   WidgetsFlutterBinding.ensureInitialized();
-
-  // Fetch available cameras before running the app
   try {
     cameras = await availableCameras();
-  } on CameraException catch (e) {
-    debugPrint('Error initializing cameras: ${e.code}\nError Message: ${e.description}');
-    // Consider how to handle the app if cameras aren't available
+  } catch (e) {
+    debugPrint("Error fetching cameras: $e");
   }
 
-  runApp(const NavAIApp()); // Renamed app for clarity
+  // The localization service is a simple singleton
+  final localizationService = LocalizationService();
+
+  runApp(
+    MultiProvider(
+      providers: [
+        // 1. Provides language and caregiver number
+        ChangeNotifierProvider(
+          create: (_) => SettingsProvider(),
+        ),
+        // 2. Provides the TTS service, giving it access to Settings
+        ProxyProvider<SettingsProvider, TtsService>(
+          update: (_, settings, __) => TtsService(settings, localizationService),
+        ),
+        // 3. Provide the localization service directly
+        Provider.value(value: localizationService),
+      ],
+      child: const NavAIApp(),
+    ),
+  );
 }
 
 class NavAIApp extends StatelessWidget {
@@ -26,28 +49,16 @@ class NavAIApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'NavAI', // App title
+      title: 'NavAI',
       theme: ThemeData(
-        brightness: Brightness.dark, // Keep your dark theme
-        primarySwatch: Colors.blue, // Or your preferred color scheme
+        brightness: Brightness.dark,
+        primarySwatch: Colors.blue,
         visualDensity: VisualDensity.adaptivePlatformDensity,
       ),
-      debugShowCheckedModeBanner: false, // Hide debug banner
-
-      // ✅ Define named routes for navigation
-      initialRoute: '/', // Start with the splash screen route
-      routes: {
-        '/': (context) => const SplashScreen(), // Splash screen is the root route
-        '/home': (context) => HomeScreen(cameras: cameras), // Home screen route
-        // Add other routes here later (e.g., '/settings')
-        // '/settings': (context) => const SettingsScreen(),
-      },
-      // You could optionally remove the 'home:' property when using initialRoute
-      // home: const SplashScreen(), // This also works if you prefer not using initialRoute
+      debugShowCheckedModeBanner: false,
+      // We no longer use named routes from your old main.dart for this setup.
+      // The SettingsProvider will load, and HomeScreen will be shown.
+      home: HomeScreen(cameras: cameras),
     );
   }
 }
-
-// ❌ Removed the LoadingScreen logic as the SplashScreen now handles initial display
-// class LoadingScreen extends StatefulWidget { ... }
-// class _LoadingScreenState extends State<LoadingScreen> { ... }
