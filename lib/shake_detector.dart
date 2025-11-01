@@ -3,15 +3,16 @@ import 'dart:async';
 import 'dart:math';
 import 'package:flutter/material.dart';
 import 'package:sensors_plus/sensors_plus.dart';
-// import 'package:url_launcher/url_launcher.dart'; // REMOVED
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:flutter_tts/flutter_tts.dart';
 import 'package:telephony/telephony.dart';
 import 'package:permission_handler/permission_handler.dart';
-import 'package:flutter_phone_direct_caller/flutter_phone_direct_caller.dart'; // ✅ ADDED
+import 'package:flutter_phone_direct_caller/flutter_phone_direct_caller.dart';
+
+// ✅ --- ADDED ---
+import 'services/localization_service.dart';
 
 mixin ShakeDetectorMixin<T extends StatefulWidget> on State<T> {
-  // ... (other mixin variables and methods remain the same) ...
   StreamSubscription? _accelSubscription;
   List<double> _accelerometerMagnitudes = [];
   DateTime? _lastShakeTime;
@@ -21,6 +22,19 @@ mixin ShakeDetectorMixin<T extends StatefulWidget> on State<T> {
   final Duration _cooldown = const Duration(seconds: 10);
   final FlutterTts _tts = FlutterTts();
   final Telephony _telephony = Telephony.instance;
+
+  // ✅ --- ADDED: Language and Localization ---
+  final LocalizationService _localization = LocalizationService();
+  String _shortLanguageCode = 'en'; // e.g., 'en'
+  String _fullLanguageCode = 'en-US'; // e.g., 'en-US'
+
+  // ✅ --- ADDED: New public method ---
+  /// Call this from didChangeDependencies in your state class
+  void setShakeDetectorLanguage(String shortLang, String fullLang) {
+    _shortLanguageCode = shortLang;
+    _fullLanguageCode = fullLang;
+  }
+  // --- END ADDED ---
 
   void initShakeDetector() {
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -37,14 +51,18 @@ mixin ShakeDetectorMixin<T extends StatefulWidget> on State<T> {
     debugPrint("Shake detector cancelled.");
   }
 
-  Future<void> _speak(String text) async {
+  // ✅ --- MODIFIED: Renamed to speak from a key ---
+  Future<void> _speakFromKey(String key) async {
+    final String textToSpeak = _localization.get(key, _shortLanguageCode);
+    await _tts.stop();
+    await _tts.setLanguage(_fullLanguageCode);
     await _tts.setSpeechRate(0.5);
     await _tts.setVolume(1.0);
-    await _tts.speak(text);
+    await _tts.speak(textToSpeak);
   }
 
   void _startShakeDetection() {
-    // ... (Shake detection logic remains the same) ...
+    // ... (Your original shake detection logic) ...
     _accelSubscription?.cancel();
     _accelSubscription = accelerometerEventStream().listen((event) {
       if (!mounted) return;
@@ -80,7 +98,7 @@ mixin ShakeDetectorMixin<T extends StatefulWidget> on State<T> {
     debugPrint("Shake detector started listening.");
   }
 
-  // ✅ UPDATED: Uses flutter_phone_direct_caller for the call part
+  // ✅ --- MODIFIED: Uses _speakFromKey with new localization keys ---
   Future<void> _triggerEmergencyContact() async {
     final prefs = await SharedPreferences.getInstance();
     final String? caregiverNumber = prefs.getString('caregiver_number');
@@ -88,7 +106,7 @@ mixin ShakeDetectorMixin<T extends StatefulWidget> on State<T> {
     debugPrint("Attempting hybrid emergency. Caregiver: $caregiverNumber");
 
     if (caregiverNumber == null || caregiverNumber.isEmpty) {
-      await _speak("Emergency number not set. Please set it in settings.");
+      await _speakFromKey("emergencyNotSet"); // MODIFIED
       debugPrint("Emergency contact failed: Number not set.");
       return;
     }
@@ -105,23 +123,20 @@ mixin ShakeDetectorMixin<T extends StatefulWidget> on State<T> {
       ].request();
 
       if (statuses[Permission.sms] != PermissionStatus.granted || statuses[Permission.phone] != PermissionStatus.granted) {
-        await _speak("SMS and Phone permissions are required to send emergency alerts.");
+        await _speakFromKey("emergencyPermissions"); // MODIFIED
         debugPrint("Permissions denied. Aborting emergency action.");
         return;
       }
     }
     debugPrint("SMS and Phone permissions are granted.");
 
-    // Clean the number
     final String cleanedNumber = caregiverNumber.replaceAll(RegExp(r'[^0-9+]'), '');
 
-    await _speak("Emergency detected. Sending alert and calling caregiver.");
+    await _speakFromKey("emergencyAlert"); // MODIFIED
 
     // --- 2. Send the Automated SMS (using telephony) ---
     String message = "Emergency alert from NavAI. User triggered alert, may be unresponsive. Please call back or check on them.";
-    // TODO: Add location data if available
 
-    bool smsSentSuccessfully = false; // Flag to track SMS status
     try {
       await _telephony.sendSms(
         to: cleanedNumber,
@@ -129,29 +144,22 @@ mixin ShakeDetectorMixin<T extends StatefulWidget> on State<T> {
         isMultipart: true,
       );
       debugPrint("Telephony: SMS send initiated to $cleanedNumber.");
-      smsSentSuccessfully = true; // Assume initiated if no immediate error
     } catch (e) {
       debugPrint("Error sending SMS using telephony: $e");
-      await _speak("Error sending SMS alert."); // Inform user about SMS failure
-      // Continue to call anyway
+      await _speakFromKey("emergencySmsError"); // MODIFIED
     }
 
     // --- 3. Initiate the Direct Call ---
-    // Add a short delay AFTER attempting SMS
     await Future.delayed(const Duration(seconds: 3));
 
     try {
-      // Use flutter_phone_direct_caller to initiate the call directly
       bool? called = await FlutterPhoneDirectCaller.callNumber(cleanedNumber);
       debugPrint("Direct call initiated to $cleanedNumber. Success flag: $called");
       if (called != true) {
-        // This might happen if the OS blocks it, or number is invalid
-        await _speak("Could not initiate phone call automatically.");
+        await _speakFromKey("emergencyCallError1"); // MODIFIED
       }
-      // No need to check canLaunchUrl for direct caller
-
     } catch (e) {
-      await _speak("Error making emergency call.");
+      await _speakFromKey("emergencyCallError2"); // MODIFIED
       debugPrint("Error using FlutterPhoneDirectCaller: $e");
     }
   }
