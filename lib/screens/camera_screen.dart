@@ -1,3 +1,4 @@
+// lib/screens/camera_screen.dart
 import 'dart:async';
 import 'dart:isolate';
 import 'dart:math';
@@ -9,7 +10,7 @@ import 'package:flutter_tts/flutter_tts.dart';
 import 'package:sensors_plus/sensors_plus.dart';
 import 'package:image/image.dart' as img;
 import 'package:tflite_flutter/tflite_flutter.dart';
-import '../shake_detector.dart'; // ✅ Import the mixin
+import '../shake_detector.dart';
 import 'native_bridge.dart' as nativeBridge;
 
 class CameraScreen extends StatefulWidget {
@@ -23,8 +24,8 @@ class CameraScreen extends StatefulWidget {
 class _CameraScreenState extends State<CameraScreen> with ShakeDetectorMixin {
   late CameraController _controller;
   late Future<void> _initializeControllerFuture;
-
   final FlutterTts tts = FlutterTts();
+
   List<Map<String, dynamic>>? _recognitions;
   Timer? _speakTimer;
   final Map<String, DateTime> _recentlySpoken = {};
@@ -46,25 +47,27 @@ class _CameraScreenState extends State<CameraScreen> with ShakeDetectorMixin {
   bool _isPhoneTilted = false;
   static const double _tiltThreshold = 4.5;
 
-  // Pose (from SLAM or native)
   List<double> _pose = [0.0, 0.0, 0.0];
   Timer? _poseTimer;
 
-  // === DQN related ===
+  // === DQN ===
   late Interpreter _dqnInterpreter;
   static const int STATE_DIM = 8;
   static const int NUM_ACTIONS = 4;
   bool _dqnReady = false;
+
+  // === Flashlight ===
+  bool _torchOn = false;
 
   @override
   void initState() {
     super.initState();
     _initializeControllerFuture = _initializeCamera();
     initShakeDetector();
-    initDqnInterpreter(); // ✅ Initialize DQN model here
+    initDqnInterpreter();
   }
 
-  // === DQN Initialization ===
+  // === DQN init ===
   Future<void> initDqnInterpreter() async {
     try {
       final modelData = await rootBundle.load('assets/dqn_model_quant.tflite');
@@ -90,11 +93,10 @@ class _CameraScreenState extends State<CameraScreen> with ShakeDetectorMixin {
     return best;
   }
 
-  // === Camera initialization ===
+  // === Camera init ===
   Future<void> _initializeCamera() async {
     _controller = CameraController(widget.camera, ResolutionPreset.medium, enableAudio: false);
     await _controller.initialize();
-
     speak("Camera opened");
     nativeBridge.initNativeEngine();
 
@@ -106,6 +108,7 @@ class _CameraScreenState extends State<CameraScreen> with ShakeDetectorMixin {
           _latestImage = image;
           final double now = DateTime.now().millisecondsSinceEpoch.toDouble() / 1000.0;
           nativeBridge.sendImuToNative(0.0, 0.0, 9.8, 0.0, 0.0, 0.0, now);
+          _checkLightLevel(image); // ✅ flashlight auto
         });
       }
 
@@ -121,14 +124,49 @@ class _CameraScreenState extends State<CameraScreen> with ShakeDetectorMixin {
     }
   }
 
-  // === Sensors (tilt & stability) ===
+  // === Flashlight helpers ===
+  Future<void> _setTorch(bool on) async {
+    try {
+      if (_controller.value.isInitialized) {
+        await _controller.setFlashMode(on ? FlashMode.torch : FlashMode.off);
+        setState(() => _torchOn = on);
+        if (on) speak("Low light detected. Turning on flashlight.");
+      }
+    } catch (e) {
+      debugPrint("⚠️ Flashlight error: $e");
+    }
+  }
+
+  void _checkLightLevel(CameraImage image) {
+    try {
+      final plane = image.planes.first;
+      final bytes = plane.bytes;
+      int step = max(1, bytes.length ~/ 4000);
+      double avg = 0;
+      int count = 0;
+      for (int i = 0; i < bytes.length; i += step) {
+        avg += bytes[i];
+        count++;
+      }
+      avg /= count;
+
+      if (avg < 30 && !_torchOn) {
+        _setTorch(true);
+      } else if (avg > 80 && _torchOn) {
+        _setTorch(false);
+      }
+    } catch (e) {
+      debugPrint("⚠️ Light check error: $e");
+    }
+  }
+
+  // === Sensors ===
   void _initializeSensors() {
     _accelerometerSubscription?.cancel();
     _accelerometerSubscription = accelerometerEventStream().listen((event) {
       double magnitude = sqrt(event.x * event.x + event.y * event.y + event.z * event.z);
       bool stable = (magnitude - 9.8).abs() < _motionThreshold;
       bool tilted = (event.x).abs() > _tiltThreshold;
-
       if (_isPhoneStable != stable || _isPhoneTilted != tilted) {
         if (mounted) {
           setState(() {
@@ -138,21 +176,9 @@ class _CameraScreenState extends State<CameraScreen> with ShakeDetectorMixin {
         }
       }
     });
-
-    _stabilityAlertTimer?.cancel();
-    _stabilityAlertTimer = Timer.periodic(const Duration(seconds: 4), (timer) {
-      if (!mounted || _alertSpoken) return;
-      if (!_isPhoneStable) {
-        speak("Please hold phone steady");
-        _alertSpoken = true;
-      } else if (_isPhoneTilted) {
-        speak("Please hold phone straight");
-        _alertSpoken = true;
-      }
-    });
   }
 
-  // === Isolate setup for YOLO ===
+  // === YOLO Isolate ===
   Future<void> _startProcessingIsolate() async {
     _receivePort = ReceivePort();
     final yoloData = await rootBundle.load('assets/best.tflite');
@@ -161,7 +187,11 @@ class _CameraScreenState extends State<CameraScreen> with ShakeDetectorMixin {
 
     _processingIsolate = await Isolate.spawn(
       processingIsolateEntry,
-      {'sendPort': _receivePort!.sendPort, 'yoloModelData': yoloData.buffer.asUint8List(), 'labels': labels},
+      {
+        'sendPort': _receivePort!.sendPort,
+        'yoloModelData': yoloData.buffer.asUint8List(),
+        'labels': labels
+      },
     );
 
     _receivePort!.listen((msg) {
@@ -174,9 +204,6 @@ class _CameraScreenState extends State<CameraScreen> with ShakeDetectorMixin {
       } else if (msg is List<Map<String, dynamic>>) {
         if (mounted) setState(() => _recognitions = msg);
         _isProcessing = false;
-      } else if (msg is String && msg.startsWith('Error')) {
-        debugPrint("ISOLATE: $msg");
-        _isProcessing = false;
       }
     });
   }
@@ -184,13 +211,6 @@ class _CameraScreenState extends State<CameraScreen> with ShakeDetectorMixin {
   void _sendFrameToIsolate(CameraImage img) {
     if (_sendPort == null || _isProcessing) return;
     _isProcessing = true;
-    _failsafeTimer = Timer(const Duration(seconds: 3), () {
-      if (mounted && _isProcessing) {
-        debugPrint("Failsafe triggered.");
-        _isProcessing = false;
-      }
-    });
-
     _sendPort!.send({
       'width': img.width,
       'height': img.height,
@@ -200,94 +220,70 @@ class _CameraScreenState extends State<CameraScreen> with ShakeDetectorMixin {
     });
   }
 
-  // === Speak timer — integrate DQN ===
+  // === Speak timer (direction-aware) ===
   void _startSpeakTimer() {
     _speakTimer = Timer.periodic(const Duration(seconds: 3), (timer) async {
       if (!mounted || _recognitions == null || _recognitions!.isEmpty) return;
 
-      // sort largest object
       _recognitions!.sort((a, b) => (b['area'] as double).compareTo(a['area'] as double));
       final obj = _recognitions!.first;
       final box = obj['box'];
       final label = obj['class'];
 
       double frameW = _controller.value.previewSize?.height ?? 320.0;
-      double frameH = _controller.value.previewSize?.width ?? 240.0;
-
-      double x1 = box[0], y1 = box[1], x2 = box[2], y2 = box[3];
-      double objW = x2 - x1, objH = y2 - y1;
-      double objArea = objW * objH;
-      double totalArea = frameW * frameH;
-      double areaRatio = (totalArea > 0) ? (objArea / totalArea) : 0.0;
+      double x1 = box[0], x2 = box[2];
       double centerX = (x1 + x2) / 2;
 
-      if (_recentlySpoken.containsKey(label) &&
-          DateTime.now().difference(_recentlySpoken[label]!) <
-              const Duration(seconds: 5)) return;
-
-      // normalize features for DQN
-      double objCxNorm = centerX / frameW;
-      double objCyNorm = ((y1 + y2) / 2) / frameH;
-      double objAreaNorm = min(1.0, areaRatio);
-      double yawNorm = ((_pose[0]) % 6.28) / 6.28;
-      double zDist = _pose[2];
-
-      final state = <double>[
-        _pose[0] / 5.0,
-        _pose[1] / 5.0,
-        _pose[2] / 3.0,
-        objCxNorm,
-        objCyNorm,
-        objAreaNorm,
-        yawNorm,
-        _isPhoneStable ? 1.0 : 0.0,
-      ];
-
-      int action = _dqnReady ? selectAction(state) : 1; // forward default
-      if (objAreaNorm > 0.6 || zDist < 0.5) action = 0;
-
-      String command;
-      switch (action) {
-        case 0:
-          command = "Stop immediately.";
-          break;
-        case 1:
-          command = "Path clear, move forward.";
-          break;
-        case 2:
-          command = "Turn slightly left.";
-          break;
-        case 3:
-          command = "Turn slightly right.";
-          break;
-        default:
-          command = "Hold position.";
+      // Direction logic
+      String position;
+      if (centerX < frameW * 0.33) {
+        position = "left";
+      } else if (centerX > frameW * 0.66) {
+        position = "right";
+      } else {
+        position = "center";
       }
 
-      String sentence = "$label detected. $command";
+      double widthRatio = (x2 - x1) / frameW;
+      String distance;
+      if (widthRatio > 0.5) {
+        distance = "very near";
+      } else if (widthRatio > 0.3) {
+        distance = "near";
+      } else {
+        distance = "ahead";
+      }
+
+      String action;
+      if (distance == "very near") {
+        action = "Stop immediately";
+      } else if (position == "left") {
+        action = "Move slightly right";
+      } else if (position == "right") {
+        action = "Move slightly left";
+      } else {
+        action = "Path clear, move forward";
+      }
+
+      String sentence = "$label detected $distance on your $position. $action.";
       debugPrint("🗣️ $sentence");
       await speak(sentence);
-      _recentlySpoken[label] = DateTime.now();
     });
   }
 
   Future<void> speak(String text) async {
     try {
-      await tts.awaitSpeakCompletion(true); // Wait for ongoing speech to finish
+      await tts.awaitSpeakCompletion(true);
       await tts.setLanguage("en-US");
       await tts.setSpeechRate(0.5);
-      await tts.setVolume(1.0);
       await tts.setPitch(1.0);
-      debugPrint("🔊 Speaking: $text");
       await tts.speak(text);
     } catch (e) {
       debugPrint("❌ TTS error: $e");
     }
   }
 
-
-
-  // === Render bounding boxes ===
+  // === Render Boxes ===
   List<Widget> _renderBoxes() {
     if (_recognitions == null || !_controller.value.isInitialized) return [];
     final screenSize = MediaQuery.of(context).size;
@@ -362,26 +358,27 @@ class _CameraScreenState extends State<CameraScreen> with ShakeDetectorMixin {
               children: [
                 CameraPreview(_controller),
                 ..._renderBoxes(),
+                Positioned(
+                  top: 40,
+                  right: 20,
+                  child: IconButton(
+                    icon: Icon(
+                      _torchOn ? Icons.flash_on : Icons.flash_off,
+                      color: Colors.white,
+                      size: 32,
+                    ),
+                    onPressed: () => _setTorch(!_torchOn),
+                  ),
+                ),
                 Align(
                   alignment: Alignment.bottomCenter,
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(
-                        "Pose: x=${_pose[0].toStringAsFixed(2)} y=${_pose[1].toStringAsFixed(2)} z=${_pose[2].toStringAsFixed(2)}",
-                        style: const TextStyle(color: Colors.white, fontSize: 16),
-                      ),
-                      const SizedBox(height: 6),
-                      Container(
-                        margin: const EdgeInsets.all(16),
-                        padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 16),
-                        decoration: BoxDecoration(
-                          color: color.withOpacity(0.8),
-                          borderRadius: BorderRadius.circular(20),
-                        ),
-                        child: Text(status, style: const TextStyle(color: Colors.white, fontSize: 18)),
-                      ),
-                    ],
+                  child: Container(
+                    margin: const EdgeInsets.all(16),
+                    padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 16),
+                    decoration: BoxDecoration(
+                        color: color.withOpacity(0.8),
+                        borderRadius: BorderRadius.circular(20)),
+                    child: Text(status, style: const TextStyle(color: Colors.white, fontSize: 18)),
                   ),
                 ),
               ],
@@ -396,7 +393,6 @@ class _CameraScreenState extends State<CameraScreen> with ShakeDetectorMixin {
 }
 
 // ======================= YOLO isolate helper functions =======================
-
 void processingIsolateEntry(Map<String, dynamic> init) async {
   final sendPort = init['sendPort'] as SendPort;
   final yoloModelData = init['yoloModelData'] as Uint8List;
@@ -429,7 +425,7 @@ void processingIsolateEntry(Map<String, dynamic> init) async {
 }
 
 Float32List imageToFloat32List(img.Image image) {
-  var buffer = Float32List(1 * image.height * image.width * 3);
+  var buffer = Float32List(image.height * image.width * 3);
   int i = 0;
   for (var y = 0; y < image.height; y++) {
     for (var x = 0; x < image.width; x++) {
@@ -442,8 +438,7 @@ Float32List imageToFloat32List(img.Image image) {
   return buffer;
 }
 
-List<Map<String, dynamic>> processYoloOutput(List<dynamic> output, List<String> labels,
-    double conf, int w, int h) {
+List<Map<String, dynamic>> processYoloOutput(List<dynamic> output, List<String> labels, double conf, int w, int h) {
   if (output.isEmpty || output[0].isEmpty || output[0][0].isEmpty) return [];
   final transposed =
   List.generate(output[0][0].length, (i) => List.generate(output[0].length, (j) => output[0][j][i]));
