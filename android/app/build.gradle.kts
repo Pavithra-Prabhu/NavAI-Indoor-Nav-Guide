@@ -40,7 +40,6 @@ android {
         }
     }
 
-    // ✅ Add this section for building your C++ library
     externalNativeBuild {
         cmake {
             // Path to your CMakeLists.txt (we’ll create this in android/app/src/main/cpp)
@@ -48,7 +47,6 @@ android {
             version = "3.22.1"
         }
     }
-
     // Optional: Enable view binding if you ever need it
     buildFeatures {
         viewBinding = true
