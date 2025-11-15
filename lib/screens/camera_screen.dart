@@ -60,6 +60,11 @@ class _CameraScreenState extends State<CameraScreen> with ShakeDetectorMixin {
   List<double> _pose = [0.0, 0.0, 0.0];
   Timer? _poseTimer;
 
+  // ===Distance===
+  double _prevArea = 0;
+  DateTime _prevTime = DateTime.now();
+
+
   // === DQN ===
   late Interpreter _dqnInterpreter;
   static const int STATE_DIM = 8;
@@ -90,10 +95,44 @@ class _CameraScreenState extends State<CameraScreen> with ShakeDetectorMixin {
     setShakeDetectorLanguage(_settings.shortLanguageCode, _settings.languageCode);
   }
 
+  // =======================
+// Distance Score Function
+// =======================
+  double computeDistanceScore(double area) {
+    final now = DateTime.now();
+    final dt = now.difference(_prevTime).inMilliseconds / 1000.0;
+
+    // Movement speed of object (approaching or going away)
+    double speed = (area - _prevArea) / (dt == 0 ? 0.001 : dt);
+
+    // Save for next call
+    _prevArea = area;
+    _prevTime = now;
+
+    // Base distance score from actual bounding box area
+    double sizeScore;
+    if (area > 90000) {
+      sizeScore = 1.0;        // extremely close
+    } else if (area > 50000) {
+      sizeScore = 0.8;        // close
+    } else if (area > 20000) {
+      sizeScore = 0.5;        // medium
+    } else {
+      sizeScore = 0.2;        // far
+    }
+
+    // Speed-based adjustment (stabilized)
+    double speedScore = (speed * 0.00002).clamp(-0.2, 0.2);
+
+    // Combined score
+    return sizeScore + speedScore;
+  }
+
+
   // === DQN init ===
   Future<void> initDqnInterpreter() async {
     try {
-      final modelData = await rootBundle.load('assets/dqn_model_quant.tflite');
+      final modelData = await rootBundle.load('assets/dqn_model_quant_1500.tflite');
       _dqnInterpreter = Interpreter.fromBuffer(modelData.buffer.asUint8List());
       _dqnReady = true;
       debugPrint("✅ DQN model loaded successfully");
@@ -164,7 +203,7 @@ class _CameraScreenState extends State<CameraScreen> with ShakeDetectorMixin {
         }
       }
     } catch (e) {
-      debugPrint("⚠️ Flashlight error: $e");
+      debugPrint("⚠ Flashlight error: $e");
     }
   }
 
@@ -187,17 +226,20 @@ class _CameraScreenState extends State<CameraScreen> with ShakeDetectorMixin {
         _setTorch(false);
       }
     } catch (e) {
-      debugPrint("⚠️ Light check error: $e");
+      debugPrint("⚠ Light check error: $e");
     }
   }
 
   // === Sensors ===
+  // === Sensors ===
+  // === Sensors (with tilt voice + detection block) ===
   void _initializeSensors() {
     _accelerometerSubscription?.cancel();
-    _accelerometerSubscription = accelerometerEventStream().listen((event) {
+    _accelerometerSubscription = accelerometerEventStream().listen((event) async {
       double magnitude = sqrt(event.x * event.x + event.y * event.y + event.z * event.z);
       bool stable = (magnitude - 9.8).abs() < _motionThreshold;
       bool tilted = (event.x).abs() > _tiltThreshold;
+
       if (_isPhoneStable != stable || _isPhoneTilted != tilted) {
         if (mounted) {
           setState(() {
@@ -206,8 +248,51 @@ class _CameraScreenState extends State<CameraScreen> with ShakeDetectorMixin {
           });
         }
       }
+
+      // 🚫 If tilted: stop detection + keep speaking repeatedly
+      if (tilted) {
+        if (!_alertSpoken) {
+          _alertSpoken = true;
+          _recognitions = [];
+          try {
+            if (_controller.value.isStreamingImages) {
+              await _controller.stopImageStream();
+              debugPrint("🛑 Detection paused due to tilt");
+            }
+          } catch (_) {}
+          _ttsService.speakText("Please hold phone straight.");
+        }
+      } else {
+        if (_alertSpoken) {
+          _alertSpoken = false;
+          try {
+            if (!_controller.value.isStreamingImages) {
+              await _controller.startImageStream((image) {
+                _latestImage = image;
+                final double now = DateTime.now().millisecondsSinceEpoch.toDouble() / 1000.0;
+                nativeBridge.sendImuToNative(0.0, 0.0, 9.8, 0.0, 0.0, 0.0, now);
+                _checkLightLevel(image);
+              });
+              debugPrint("▶ Detection resumed");
+            }
+          } catch (_) {}
+        }
+      }
+    });
+
+    // 🔁 Repeat warning every 4 seconds while tilted
+    _stabilityAlertTimer?.cancel();
+    _stabilityAlertTimer = Timer.periodic(const Duration(seconds: 4), (timer) {
+      if (!mounted) return;
+      if (_isPhoneTilted) {
+        _ttsService.speakText("Please hold phone straight.");
+      }
     });
   }
+
+
+
+
 
   // === YOLO Isolate ===
   Future<void> _startProcessingIsolate() async {
@@ -240,7 +325,8 @@ class _CameraScreenState extends State<CameraScreen> with ShakeDetectorMixin {
   }
 
   void _sendFrameToIsolate(CameraImage img) {
-    if (_sendPort == null || _isProcessing) return;
+    if (_sendPort == null || _isProcessing || _isPhoneTilted) return; // <-- block here
+
     _isProcessing = true;
     _sendPort!.send({
       'width': img.width,
@@ -251,135 +337,130 @@ class _CameraScreenState extends State<CameraScreen> with ShakeDetectorMixin {
     });
   }
 
+
   // === Speak timer (direction-aware) ===
   // === Speak timer (direction-aware, queued, non-overlapping) ===
+  // === Speak timer (direction + distance aware) ===
+  // === Speak timer (distance + z-depth + non-overlapping) ===
   void _startSpeakTimer() {
     bool _isSpeaking = false;
     final List<Map<String, dynamic>> _speechQueue = [];
-    final Duration _repeatSuppress = const Duration(seconds: 5);
-    final int _maxObjectsToAnnounce = 2;
+    final Duration _repeatSuppress = const Duration(seconds: 6);
 
-    Future<void> processSpeechQueue() async {
+    Future<void> processQueue() async {
       if (_isSpeaking || _speechQueue.isEmpty) return;
       _isSpeaking = true;
-
-      final item = _speechQueue.removeAt(0);
-      final key = item['key'] as String;
-      final params = Map<String, String>.from(item['params'] as Map);
-      final labels = List<String>.from(item['labels'] as List);
-
+      final sentence = _speechQueue.removeAt(0)['text'] as String;
       try {
-        final speakFuture = _ttsService.speak(key, params);
-        if (speakFuture is Future) {
-          await speakFuture.timeout(const Duration(seconds: 8), onTimeout: () {});
-        } else {
-          final words = params.values.join(' ').split(RegExp(r'\s+')).length;
-          final est = Duration(milliseconds: min(8000, 250 * words));
-          await Future.delayed(est);
-        }
-        final now = DateTime.now();
-        for (final l in labels) {
-          _recentlySpoken[l] = now;
-        }
-      } catch (e) {
-        debugPrint("TTS speak error: $e");
-      } finally {
-        _isSpeaking = false;
-        await Future.delayed(const Duration(milliseconds: 200));
-        processSpeechQueue();
-      }
+        await _ttsService.speak(sentence);
+      } catch (_) {}
+      await Future.delayed(const Duration(milliseconds: 500));
+      _isSpeaking = false;
+      processQueue();
     }
 
-    void enqueueSpeak(String key, Map<String, String> params, List<String> labelsAnnounced) {
-      _speechQueue.add({
-        'key': key,
-        'params': params,
-        'labels': labelsAnnounced,
-      });
-      processSpeechQueue();
+    void enqueue(String text) {
+      _speechQueue.add({'text': text});
+      processQueue();
     }
 
     _speakTimer?.cancel();
     _speakTimer = Timer.periodic(const Duration(seconds: 3), (timer) async {
-      if (!mounted || _recognitions == null || _recognitions!.isEmpty) return;
+      if (!mounted) return;
 
+      if (_recognitions == null || _recognitions!.isEmpty) return;
+
+      // Sort by area (largest = closest)
       _recognitions!.sort((a, b) => (b['area'] as double).compareTo(a['area'] as double));
-      final now = DateTime.now();
+      final first = _recognitions!.first;
 
-      final announced = <String>{};
-      final topObjects = <Map<String, dynamic>>[];
-      for (var o in _recognitions!) {
-        final label = (o['class'] as String).trim();
-        if (label.isEmpty) continue;
-        if (announced.contains(label)) continue;
-        final last = _recentlySpoken[label];
-        if (last != null && now.difference(last) < _repeatSuppress) continue;
-        announced.add(label);
-        topObjects.add(o);
-        if (topObjects.length >= _maxObjectsToAnnounce) break;
-      }
+      final label = first['class'] as String;
+      final lastSpoken = _recentlySpoken[label];
+      if (lastSpoken != null && DateTime.now().difference(lastSpoken) < _repeatSuppress) return;
 
-      if (topObjects.isEmpty) return;
-
-      final first = topObjects[0];
       final box = first['box'] as List;
-      double frameW = _controller.value.previewSize?.height ?? 320.0;
-      double x1 = box[0], x2 = box[2];
+
+      // ============================
+      // Correct LEFT / RIGHT logic
+      // ============================
+      double frameW = _controller.value.previewSize!.width;
+      double frameH = _controller.value.previewSize!.height;
+
+      double x1 = box[0];
+      double x2 = box[2];
+
       double centerX = (x1 + x2) / 2;
-      String positionKey;
+
+      String position;
       if (centerX < frameW * 0.33) {
-        positionKey = "left";
+        position = "left";
       } else if (centerX > frameW * 0.66) {
-        positionKey = "right";
+        position = "right";
       } else {
-        positionKey = "center";
+        position = "center";
       }
 
-      double widthRatio = (x2 - x1) / frameW;
-      String distanceKey;
-      if (widthRatio > 0.5) {
-        distanceKey = "very near";
-      } else if (widthRatio > 0.3) {
-        distanceKey = "near";
+      // ========================================
+      // NEW METHOD 1 — Accurate Distance Score
+      // ========================================
+      double area = first['area'] as double;
+      double score = computeDistanceScore(area);
+
+      String distance;
+      if (score > 0.9) {
+        distance = "very close";
+      } else if (score > 0.6) {
+        distance = "near";
+      } else if (score > 0.35) {
+        distance = "little far";
       } else {
-        distanceKey = "ahead";
+        distance = "far";
       }
 
-      String actionKey;
-      if (distanceKey == "very near") {
-        actionKey = "stopAction";
-      } else if (positionKey == "left") {
-        actionKey = "moveRightAction";
-      } else if (positionKey == "right") {
-        actionKey = "moveLeftAction";
-      } else {
-        actionKey = "clearAction";
+      // ============================
+// GUIDANCE SENTENCE (FIXED)
+// ============================
+
+      String action;
+
+// 1️⃣ Very close → STOP, not left/right
+      if (distance == "very close") {
+        action = "stop";
+      }
+// 2️⃣ Near + Center → STOP (do not say move aside)
+      else if (distance == "near" && position == "center") {
+        action = "stop";
+      }
+// 3️⃣ Little far or near (side guidance)
+      else if (position == "left") {
+        action = "move right";
+      }
+      else if (position == "right") {
+        action = "move left";
+      }
+// 4️⃣ Center + far → Move forward
+      else if (position == "center" && distance == "far") {
+        action = "path clear, move forward";
+      }
+// 5️⃣ Center + little far → safe to go forward slowly
+      else if (position == "center" && distance == "little far") {
+        action = "move forward";
+      }
+// 6️⃣ Default fallback
+      else {
+        action = "step back object is very near";
       }
 
-      String lang = _settings.shortLanguageCode;
-      final localizedLabel0 = _localization.getLabel(first['class'] as String, lang);
-      final localizedPosition0 = _localization.get(positionKey, lang);
-      final localizedDistance0 = _localization.get(distanceKey, lang);
+      final sentence = "$label is $distance on $position, $action.";
 
-      String combinedLabel = localizedLabel0;
-      if (topObjects.length > 1) {
-        final second = topObjects[1];
-        final localizedLabel1 = _localization.getLabel(second['class'] as String, lang);
-        combinedLabel = "$localizedLabel0 and $localizedLabel1";
-      }
 
-      final localizedAction = _localization.get(actionKey, lang);
-
-      final params = {
-        'label': combinedLabel,
-        'distance': localizedDistance0,
-        'position': localizedPosition0,
-        'action': localizedAction,
-      };
-
-      enqueueSpeak('detectionAlert', params, topObjects.map((o) => o['class'] as String).toList());
+      enqueue(sentence);
+      _recentlySpoken[label] = DateTime.now();
     });
   }
+
+
+
 
 
   // === Render Boxes ===
