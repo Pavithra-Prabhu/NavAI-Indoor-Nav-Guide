@@ -91,7 +91,7 @@ flutter:
     #    - assets/midas_v2_1_small.tflite
     - assets/labels.txt
     - assets/logo.png
-    - assets/dqn_model_quant.tflite
+    - assets/dqn_model_quant_1500.tflite
 
 
   # To add assets to your application, add an assets section, like this:

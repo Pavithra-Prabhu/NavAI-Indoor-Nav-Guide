@@ -342,6 +342,8 @@ class _CameraScreenState extends State<CameraScreen> with ShakeDetectorMixin {
   // === Speak timer (direction-aware, queued, non-overlapping) ===
   // === Speak timer (direction + distance aware) ===
   // === Speak timer (distance + z-depth + non-overlapping) ===
+  // lib/screens/camera_screen.dart
+
   void _startSpeakTimer() {
     bool _isSpeaking = false;
     final List<Map<String, dynamic>> _speechQueue = [];
@@ -352,7 +354,8 @@ class _CameraScreenState extends State<CameraScreen> with ShakeDetectorMixin {
       _isSpeaking = true;
       final sentence = _speechQueue.removeAt(0)['text'] as String;
       try {
-        await _ttsService.speak(sentence);
+        // Use speakRaw because the sentence is ALREADY translated
+        await _ttsService.speakRaw(sentence); // <-- CHANGED
       } catch (_) {}
       await Future.delayed(const Duration(milliseconds: 500));
       _isSpeaking = false;
@@ -367,10 +370,11 @@ class _CameraScreenState extends State<CameraScreen> with ShakeDetectorMixin {
     _speakTimer?.cancel();
     _speakTimer = Timer.periodic(const Duration(seconds: 3), (timer) async {
       if (!mounted) return;
-
       if (_recognitions == null || _recognitions!.isEmpty) return;
 
-      // Sort by area (largest = closest)
+      // Get the current language from the provider
+      final String shortLang = _settings.shortLanguageCode; // <-- CHANGED
+
       _recognitions!.sort((a, b) => (b['area'] as double).compareTo(a['area'] as double));
       final first = _recognitions!.first;
 
@@ -380,80 +384,80 @@ class _CameraScreenState extends State<CameraScreen> with ShakeDetectorMixin {
 
       final box = first['box'] as List;
 
-      // ============================
-      // Correct LEFT / RIGHT logic
-      // ============================
       double frameW = _controller.value.previewSize!.width;
       double frameH = _controller.value.previewSize!.height;
 
       double x1 = box[0];
       double x2 = box[2];
-
       double centerX = (x1 + x2) / 2;
 
-      String position;
+      // Use keys instead of raw strings
+      String positionKey; // <-- CHANGED
       if (centerX < frameW * 0.33) {
-        position = "left";
+        positionKey = "left";
       } else if (centerX > frameW * 0.66) {
-        position = "right";
+        positionKey = "right";
       } else {
-        position = "center";
+        positionKey = "center";
       }
 
-      // ========================================
-      // NEW METHOD 1 — Accurate Distance Score
-      // ========================================
       double area = first['area'] as double;
       double score = computeDistanceScore(area);
 
-      String distance;
+      // Use keys instead of raw strings
+      String distanceKey; // <-- CHANGED
       if (score > 0.9) {
-        distance = "very close";
+        distanceKey = "very near";
       } else if (score > 0.6) {
-        distance = "near";
-      } else if (score > 0.35) {
-        distance = "little far";
+        distanceKey = "near";
       } else {
-        distance = "far";
+        // "little far" is not in your localization service, let's map it to "near" or "ahead"
+        // For simplicity, let's use "ahead" which is in your service.
+        distanceKey = "ahead"; // <-- CHANGED (was "little far")
       }
 
-      // ============================
-// GUIDANCE SENTENCE (FIXED)
-// ============================
+      // Use action keys from localization service
+      String actionKey; // <-- CHANGED
 
-      String action;
-
-// 1️⃣ Very close → STOP, not left/right
-      if (distance == "very close") {
-        action = "stop";
+      if (distanceKey == "very near") {
+      actionKey = "stopAction";
       }
-// 2️⃣ Near + Center → STOP (do not say move aside)
-      else if (distance == "near" && position == "center") {
-        action = "stop";
+      else if (distanceKey == "near" && positionKey == "center") {
+      actionKey = "stopAction";
       }
-// 3️⃣ Little far or near (side guidance)
-      else if (position == "left") {
-        action = "move right";
+      else if (positionKey == "left") {
+      actionKey = "moveRightAction";
       }
-      else if (position == "right") {
-        action = "move left";
+      else if (positionKey == "right") {
+      actionKey = "moveLeftAction";
       }
-// 4️⃣ Center + far → Move forward
-      else if (position == "center" && distance == "far") {
-        action = "path clear, move forward";
+      else if (positionKey == "center" && distanceKey == "ahead") {
+      actionKey = "clearAction";
       }
-// 5️⃣ Center + little far → safe to go forward slowly
-      else if (position == "center" && distance == "little far") {
-        action = "move forward";
-      }
-// 6️⃣ Default fallback
       else {
-        action = "step back object is very near";
+      // Default fallback
+      actionKey = "stopAction";
       }
 
-      final sentence = "$label is $distance on $position, $action.";
+      // =======================================================
+      // STEP 1: Translate all the individual parts
+      // =======================================================
+      final String tLabel = _localization.getLabel(label, shortLang);
+      final String tDistance = _localization.get(distanceKey, shortLang);
+      final String tPosition = _localization.get(positionKey, shortLang);
+      final String tAction = _localization.get(actionKey, shortLang);
 
+      // =======================================================
+      // STEP 2: Assemble the final, localized sentence
+      // =======================================================
+      final sentence = _localization.get('detectionAlert', shortLang, {
+      'label': tLabel,
+      'distance': tDistance,
+      'position': tPosition,
+      'action': tAction,
+      });
 
+      // Enqueue the fully translated sentence
       enqueue(sentence);
       _recentlySpoken[label] = DateTime.now();
     });
