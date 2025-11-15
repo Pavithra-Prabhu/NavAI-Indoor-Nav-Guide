@@ -9,7 +9,7 @@
     <uses-feature android:name="android.hardware.camera" android:required="false" />
     <uses-feature android:name="android.hardware.telephony" android:required="false" />
     <application
-        android:label="blind"
+        android:label="NAVAI"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher">
         <activity

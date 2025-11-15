@@ -15,6 +15,16 @@ class TtsService {
     });
   }
 
+  Future<void> speakText(String text) async {
+    await _tts.stop();
+    await _tts.awaitSpeakCompletion(true);
+    await _tts.setLanguage(_settings.languageCode);
+    await _tts.setSpeechRate(0.5);
+    await _tts.setPitch(1.0);
+    await _tts.speak(text);
+  }
+
+
   /// Speaks a localized string based on its key.
   Future<void> speak(String key, [Map<String, String> args = const {}]) async {
     try {
