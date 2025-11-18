@@ -38,3 +38,4 @@ android/key.properties
 # Ignore model and label files in the assets folder
 assets/best.tflite
 assets/labels.txt
+assets/dqn_model_quant_1500.tflite
