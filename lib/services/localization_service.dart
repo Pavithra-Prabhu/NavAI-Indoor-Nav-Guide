@@ -38,6 +38,7 @@ class LocalizationService {
 
       // --- Actions ---
       'stopAction': 'Stop immediately',
+      'scanAction': 'Obstacle ahead. Turn camera left or right to find path', // <--- NEW
       'moveRightAction': 'Move slightly right',
       'moveLeftAction': 'Move slightly left',
       'clearAction': 'Path clear, move forward',
@@ -46,8 +47,6 @@ class LocalizationService {
       'detectionAlert': '{label} detected {distance} on your {position}. {action}.',
 
       // --- Emergency (Shake) ---
-      // These keys were missing from your version but were in my previous instructions
-      // for the shake_detector.dart file.
       'emergencyAlert': 'Emergency detected. Sending alert and calling caregiver.',
       'emergencyNotSet': 'Emergency number not set. Please set it in settings.',
       'emergencyPermissions': 'SMS and Phone permissions are required to send emergency alerts.',
@@ -65,7 +64,7 @@ class LocalizationService {
       // --- Home Screen ---
       'homeGreeting': 'ಕ್ಯಾಮೆರಾ ತೆರೆಯಿರಿ ಎಂದು ಹೇಳಿ, ಪರದೆಯನ್ನು ಟ್ಯಾಪ್ ಮಾಡಿ, ಅಥವಾ ತುರ್ತು ಪರಿಸ್ಥಿತಿಗಾಗಿ ಫೋನ್ ಶೇಕ್ ಮಾಡಿ.',
       'speechNotAvailable': 'ಧ್ವನಿ ಗುರುತಿಸುವಿಕೆ ಲಭ್ಯವಿಲ್ಲ.',
-      'openCameraCommand': 'ಕ್ಯಾಮೆರಾ ತೆರೆಯಿರಿ', // The command to listen for
+      'openCameraCommand': 'ಕ್ಯಾಮೆರಾ ತೆರೆಯಿರಿ',
       'noCameraFound': 'ಈ ಸಾಧನದಲ್ಲಿ ಯಾವುದೇ ಕ್ಯಾಮೆರಾ ಕಂಡುಬಂದಿಲ್ಲ.',
       'listening': '🎙 ಆಲಿಸಲಾಗುತ್ತಿದೆ...',
       'tapOrSpeak': '🛑 ಟ್ಯಾಪ್ ಮಾಡಿ ಅಥವಾ ಮಾತನಾಡಿ',
@@ -88,6 +87,7 @@ class LocalizationService {
 
       // --- Actions ---
       'stopAction': 'ತಕ್ಷಣ ನಿಲ್ಲಿಸಿ',
+      'scanAction': 'ಮುಂದೆ ತಡೆಯಿದೆ. ದಾರಿ ಹುಡುಕಲು ಎಡ ಅಥವಾ ಬಲಕ್ಕೆ ಕ್ಯಾಮೆರಾ ತಿರುಗಿಸಿ', // <--- NEW
       'moveRightAction': 'ಸ್ವಲ್ಪ ಬಲಕ್ಕೆ ಸರಿಸಿ',
       'moveLeftAction': 'ಸ್ವಲ್ಪ ಎಡಕ್ಕೆ ಸರಿಸಿ',
       'clearAction': 'ದಾರಿ ಸ್ಪಷ್ಟವಾಗಿದೆ, ಮುಂದೆ ಸಾಗಿ',
@@ -117,13 +117,11 @@ class LocalizationService {
     return text;
   }
 
-  /// A special function to translate detection labels.
-  /// This is now populated with all items from your labels.txt
   String getLabel(String englishLabel, String lang) {
     if (lang == 'kn') {
       const Map<String, String> labels = {
         'person': 'ವ್ಯಕ್ತಿ',
-        'car': 'ಕಾರು', // Note: 'car' was not in your labels.txt, but was in the old code
+        'car': 'ಕಾರು',
         'chair': 'ಕುರ್ಚಿ',
         'table': 'ಮೇಜು',
         'door': 'ಬಾಗಿಲು',
@@ -158,8 +156,8 @@ class LocalizationService {
         'wardrobe': 'ಬಟ್ಟೆ ಕಪಾಟು',
         'windows': 'ಕಿಟಕಿಗಳು',
       };
-      return labels[englishLabel] ?? englishLabel; // Fallback to English
+      return labels[englishLabel] ?? englishLabel;
     }
-    return englishLabel; // Return English by default
+    return englishLabel;
   }
 }
