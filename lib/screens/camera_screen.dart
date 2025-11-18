@@ -31,6 +31,8 @@ class _CameraScreenState extends State<CameraScreen> with ShakeDetectorMixin {
   late CameraController _controller;
   late Future<void> _initializeControllerFuture;
 
+
+
   // --- Service variables ---
   late TtsService _ttsService;
   late LocalizationService _localization;
@@ -73,6 +75,8 @@ class _CameraScreenState extends State<CameraScreen> with ShakeDetectorMixin {
 
   // === Flashlight ===
   bool _torchOn = false;
+  bool _flashSwitching = false;
+
 
   @override
   void initState() {
@@ -196,16 +200,33 @@ class _CameraScreenState extends State<CameraScreen> with ShakeDetectorMixin {
   Future<void> _setTorch(bool on) async {
     try {
       if (_controller.value.isInitialized) {
+
+        // Prevent multiple toggles
+        if (_flashSwitching) return;
+        _flashSwitching = true;
+
+        // Pause TTS temporarily
+        _ttsService.stop();   // <-- prevents voice cutting
+
         await _controller.setFlashMode(on ? FlashMode.torch : FlashMode.off);
         setState(() => _torchOn = on);
+
+        // Camera needs stabilization time
+        await Future.delayed(const Duration(milliseconds: 300));
+
+        // Now allow speaking again
+        _flashSwitching = false;
+
         if (on) {
-          _ttsService.speak('torchOn'); // Use key
+          _ttsService.speak('torchOn');
         }
       }
     } catch (e) {
       debugPrint("⚠ Flashlight error: $e");
+      _flashSwitching = false;
     }
   }
+
 
   void _checkLightLevel(CameraImage image) {
     try {
@@ -354,8 +375,7 @@ class _CameraScreenState extends State<CameraScreen> with ShakeDetectorMixin {
       _isSpeaking = true;
       final sentence = _speechQueue.removeAt(0)['text'] as String;
       try {
-        // Use speakRaw because the sentence is ALREADY translated
-        await _ttsService.speakRaw(sentence); // <-- CHANGED
+        await _ttsService.speakRaw(sentence);
       } catch (_) {}
       await Future.delayed(const Duration(milliseconds: 500));
       _isSpeaking = false;
@@ -370,29 +390,76 @@ class _CameraScreenState extends State<CameraScreen> with ShakeDetectorMixin {
     _speakTimer?.cancel();
     _speakTimer = Timer.periodic(const Duration(seconds: 3), (timer) async {
       if (!mounted) return;
+      if (_flashSwitching) return;
       if (_recognitions == null || _recognitions!.isEmpty) return;
 
-      // Get the current language from the provider
-      final String shortLang = _settings.shortLanguageCode; // <-- CHANGED
+      final String shortLang = _settings.shortLanguageCode;
 
-      _recognitions!.sort((a, b) => (b['area'] as double).compareTo(a['area'] as double));
-      final first = _recognitions!.first;
+      // =====================================================
+// 1️⃣ FILTER OUT FLOOR → KEEP ONLY REAL OBJECTS
+// =====================================================
+      final realObjects = _recognitions!.where((r) {
+        final cls = r["class"].toString().trim().toLowerCase();
 
+        // treat these as FLOOR:
+        if (cls == "floor") return false;
+        if (cls == "ground") return false;
+        if (cls.contains("floor")) return false;
+        if (cls.contains("ground")) return false;
+
+        return true; // keep other objects
+      }).toList();
+
+
+      // =====================================================
+      // 2️⃣ IF NO OBJECTS → ONLY FLOOR → PATH CLEAR
+      // =====================================================
+      if (realObjects.isEmpty) {
+        final String tLabel = _localization.getLabel("floor", shortLang);
+        final String tAction = _localization.get("clearAction", shortLang);
+
+        final String sentence = "$tLabel detected. $tAction.";
+        enqueue(sentence);
+
+        _recentlySpoken["floor"] = DateTime.now();
+        return;
+      }
+
+      // =====================================================
+      // 3️⃣ SORT REAL OBJECTS BY LARGEST AREA
+      // =====================================================
+      realObjects.sort(
+              (a, b) => (b['area'] as double).compareTo(a['area'] as double));
+
+      final first = realObjects.first;
       final label = first['class'] as String;
-      final lastSpoken = _recentlySpoken[label];
-      if (lastSpoken != null && DateTime.now().difference(lastSpoken) < _repeatSuppress) return;
 
+      // =====================================================
+      // 4️⃣ SUPPRESS REPEATING SAME OBJECT NAME
+      // =====================================================
+      final lastSpoken = _recentlySpoken[label];
+      if (lastSpoken != null &&
+          DateTime.now().difference(lastSpoken) < _repeatSuppress) {
+        return;
+      }
+
+      // =====================================================
+      // 5️⃣ POSITION + DISTANCE LOGIC (FINAL CLEAN VERSION)
+      // =====================================================
       final box = first['box'] as List;
 
       double frameW = _controller.value.previewSize!.width;
       double frameH = _controller.value.previewSize!.height;
 
       double x1 = box[0];
+      double y1 = box[1];
       double x2 = box[2];
+      double y2 = box[3];
+
       double centerX = (x1 + x2) / 2;
 
-      // Use keys instead of raw strings
-      String positionKey; // <-- CHANGED
+// -------- POSITION → left / center / right --------
+      String positionKey;
       if (centerX < frameW * 0.33) {
         positionKey = "left";
       } else if (centerX > frameW * 0.66) {
@@ -401,63 +468,68 @@ class _CameraScreenState extends State<CameraScreen> with ShakeDetectorMixin {
         positionKey = "center";
       }
 
-      double area = first['area'] as double;
-      double score = computeDistanceScore(area);
+// -------- DISTANCE (based on bounding box size) --------
+      double boxW = (x2 - x1).abs();
+      double boxH = (y2 - y1).abs();
 
-      // Use keys instead of raw strings
-      String distanceKey; // <-- CHANGED
-      if (score > 0.9) {
+      double widthRatio = boxW / frameW;
+      double heightRatio = boxH / frameH;
+
+      String distanceKey;
+      String actionKey;
+
+// VERY NEAR
+      if (widthRatio > 0.70 || heightRatio > 0.70) {
         distanceKey = "very near";
-      } else if (score > 0.6) {
+
+        if (positionKey == "center")
+          actionKey = "stopAction";
+        else if (positionKey == "left")
+          actionKey = "moveRightAction";
+        else
+          actionKey = "moveLeftAction";
+      }
+
+// NEAR
+      else if (widthRatio > 0.45 || heightRatio > 0.45) {
         distanceKey = "near";
-      } else {
-        // "little far" is not in your localization service, let's map it to "near" or "ahead"
-        // For simplicity, let's use "ahead" which is in your service.
-        distanceKey = "ahead"; // <-- CHANGED (was "little far")
+
+        if (positionKey == "center")
+          actionKey = "moveLeftAction";   // small danger
+        else if (positionKey == "left")
+          actionKey = "moveRightAction";
+        else
+          actionKey = "moveLeftAction";
       }
 
-      // Use action keys from localization service
-      String actionKey; // <-- CHANGED
-
-      if (distanceKey == "very near") {
-      actionKey = "stopAction";
-      }
-      else if (distanceKey == "near" && positionKey == "center") {
-      actionKey = "stopAction";
-      }
-      else if (positionKey == "left") {
-      actionKey = "moveRightAction";
-      }
-      else if (positionKey == "right") {
-      actionKey = "moveLeftAction";
-      }
-      else if (positionKey == "center" && distanceKey == "ahead") {
-      actionKey = "clearAction";
-      }
+// FAR / AHEAD
       else {
-      // Default fallback
-      actionKey = "stopAction";
+        distanceKey = "ahead";
+
+        if (positionKey == "center")
+          actionKey = "clearAction";    // move forward
+        else if (positionKey == "left")
+          actionKey = "moveRightAction";
+        else
+          actionKey = "moveLeftAction";
       }
 
-      // =======================================================
-      // STEP 1: Translate all the individual parts
-      // =======================================================
+
+      // =====================================================
+      // 6️⃣ LOCALIZED SPEECH OUTPUT
+      // =====================================================
       final String tLabel = _localization.getLabel(label, shortLang);
       final String tDistance = _localization.get(distanceKey, shortLang);
       final String tPosition = _localization.get(positionKey, shortLang);
       final String tAction = _localization.get(actionKey, shortLang);
 
-      // =======================================================
-      // STEP 2: Assemble the final, localized sentence
-      // =======================================================
       final sentence = _localization.get('detectionAlert', shortLang, {
-      'label': tLabel,
-      'distance': tDistance,
-      'position': tPosition,
-      'action': tAction,
+        'label': tLabel,
+        'distance': tDistance,
+        'position': tPosition,
+        'action': tAction,
       });
 
-      // Enqueue the fully translated sentence
       enqueue(sentence);
       _recentlySpoken[label] = DateTime.now();
     });
@@ -467,8 +539,11 @@ class _CameraScreenState extends State<CameraScreen> with ShakeDetectorMixin {
 
 
 
+
+
   // === Render Boxes ===
   List<Widget> _renderBoxes() {
+
     if (_recognitions == null || !_controller.value.isInitialized) return [];
     final screenSize = MediaQuery.of(context).size;
     final previewSize = _controller.value.previewSize!;
@@ -476,6 +551,9 @@ class _CameraScreenState extends State<CameraScreen> with ShakeDetectorMixin {
     double factorY = screenSize.height / previewSize.width;
 
     return _recognitions!.map((re) {
+      if (re["class"].toString().toLowerCase() == "floor") {
+        return const SizedBox.shrink();
+      }
       final box = re['box'] as List;
       double left = box[0] * factorX;
       double top = box[1] * factorY;
