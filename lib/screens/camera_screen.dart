@@ -6,11 +6,10 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:camera/camera.dart';
-// import 'package:flutter_tts/flutter_tts.dart'; // Removed
 import 'package:sensors_plus/sensors_plus.dart';
 import 'package:image/image.dart' as img;
 import 'package:tflite_flutter/tflite_flutter.dart';
-import 'package:provider/provider.dart'; // Added
+import 'package:provider/provider.dart';
 import '../shake_detector.dart';
 import 'native_bridge.dart' as nativeBridge;
 
@@ -30,8 +29,6 @@ class CameraScreen extends StatefulWidget {
 class _CameraScreenState extends State<CameraScreen> with ShakeDetectorMixin {
   late CameraController _controller;
   late Future<void> _initializeControllerFuture;
-
-
 
   // --- Service variables ---
   late TtsService _ttsService;
@@ -66,7 +63,6 @@ class _CameraScreenState extends State<CameraScreen> with ShakeDetectorMixin {
   double _prevArea = 0;
   DateTime _prevTime = DateTime.now();
 
-
   // === DQN ===
   late Interpreter _dqnInterpreter;
   static const int STATE_DIM = 8;
@@ -81,7 +77,6 @@ class _CameraScreenState extends State<CameraScreen> with ShakeDetectorMixin {
   @override
   void initState() {
     super.initState();
-    // Note: Services are initialized in didChangeDependencies
     _initializeControllerFuture = _initializeCamera();
     initShakeDetector();
     initDqnInterpreter();
@@ -90,48 +85,39 @@ class _CameraScreenState extends State<CameraScreen> with ShakeDetectorMixin {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    // Initialize services here, as context is available
     _ttsService = Provider.of<TtsService>(context);
     _localization = Provider.of<LocalizationService>(context);
-    _settings = Provider.of<SettingsProvider>(context, listen: false); // No need to listen
+    _settings = Provider.of<SettingsProvider>(context, listen: false);
 
-    // Pass language to shake detector
     setShakeDetectorLanguage(_settings.shortLanguageCode, _settings.languageCode);
   }
 
   // =======================
-// Distance Score Function
-// =======================
+  // Distance Score Function
+  // =======================
   double computeDistanceScore(double area) {
     final now = DateTime.now();
     final dt = now.difference(_prevTime).inMilliseconds / 1000.0;
 
-    // Movement speed of object (approaching or going away)
     double speed = (area - _prevArea) / (dt == 0 ? 0.001 : dt);
 
-    // Save for next call
     _prevArea = area;
     _prevTime = now;
 
-    // Base distance score from actual bounding box area
     double sizeScore;
     if (area > 90000) {
-      sizeScore = 1.0;        // extremely close
+      sizeScore = 1.0;
     } else if (area > 50000) {
-      sizeScore = 0.8;        // close
+      sizeScore = 0.8;
     } else if (area > 20000) {
-      sizeScore = 0.5;        // medium
+      sizeScore = 0.5;
     } else {
-      sizeScore = 0.2;        // far
+      sizeScore = 0.2;
     }
 
-    // Speed-based adjustment (stabilized)
     double speedScore = (speed * 0.00002).clamp(-0.2, 0.2);
-
-    // Combined score
     return sizeScore + speedScore;
   }
-
 
   // === DQN init ===
   Future<void> initDqnInterpreter() async {
@@ -164,8 +150,6 @@ class _CameraScreenState extends State<CameraScreen> with ShakeDetectorMixin {
     _controller = CameraController(widget.camera, ResolutionPreset.medium, enableAudio: false);
     await _controller.initialize();
 
-    // Use service
-    // Wait for services to be ready before speaking
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _ttsService.speak('cameraOpened');
     });
@@ -180,7 +164,7 @@ class _CameraScreenState extends State<CameraScreen> with ShakeDetectorMixin {
           _latestImage = image;
           final double now = DateTime.now().millisecondsSinceEpoch.toDouble() / 1000.0;
           nativeBridge.sendImuToNative(0.0, 0.0, 9.8, 0.0, 0.0, 0.0, now);
-          _checkLightLevel(image); // ✅ flashlight auto
+          _checkLightLevel(image);
         });
       }
 
@@ -200,21 +184,15 @@ class _CameraScreenState extends State<CameraScreen> with ShakeDetectorMixin {
   Future<void> _setTorch(bool on) async {
     try {
       if (_controller.value.isInitialized) {
-
-        // Prevent multiple toggles
         if (_flashSwitching) return;
         _flashSwitching = true;
 
-        // Pause TTS temporarily
-        _ttsService.stop();   // <-- prevents voice cutting
+        _ttsService.stop();
 
         await _controller.setFlashMode(on ? FlashMode.torch : FlashMode.off);
         setState(() => _torchOn = on);
 
-        // Camera needs stabilization time
         await Future.delayed(const Duration(milliseconds: 300));
-
-        // Now allow speaking again
         _flashSwitching = false;
 
         if (on) {
@@ -226,7 +204,6 @@ class _CameraScreenState extends State<CameraScreen> with ShakeDetectorMixin {
       _flashSwitching = false;
     }
   }
-
 
   void _checkLightLevel(CameraImage image) {
     try {
@@ -252,8 +229,6 @@ class _CameraScreenState extends State<CameraScreen> with ShakeDetectorMixin {
   }
 
   // === Sensors ===
-  // === Sensors ===
-  // === Sensors (with tilt voice + detection block) ===
   void _initializeSensors() {
     _accelerometerSubscription?.cancel();
     _accelerometerSubscription = accelerometerEventStream().listen((event) async {
@@ -270,7 +245,6 @@ class _CameraScreenState extends State<CameraScreen> with ShakeDetectorMixin {
         }
       }
 
-      // 🚫 If tilted: stop detection + keep speaking repeatedly
       if (tilted) {
         if (!_alertSpoken) {
           _alertSpoken = true;
@@ -301,7 +275,6 @@ class _CameraScreenState extends State<CameraScreen> with ShakeDetectorMixin {
       }
     });
 
-    // 🔁 Repeat warning every 4 seconds while tilted
     _stabilityAlertTimer?.cancel();
     _stabilityAlertTimer = Timer.periodic(const Duration(seconds: 4), (timer) {
       if (!mounted) return;
@@ -310,10 +283,6 @@ class _CameraScreenState extends State<CameraScreen> with ShakeDetectorMixin {
       }
     });
   }
-
-
-
-
 
   // === YOLO Isolate ===
   Future<void> _startProcessingIsolate() async {
@@ -346,7 +315,7 @@ class _CameraScreenState extends State<CameraScreen> with ShakeDetectorMixin {
   }
 
   void _sendFrameToIsolate(CameraImage img) {
-    if (_sendPort == null || _isProcessing || _isPhoneTilted) return; // <-- block here
+    if (_sendPort == null || _isProcessing || _isPhoneTilted) return;
 
     _isProcessing = true;
     _sendPort!.send({
@@ -358,13 +327,7 @@ class _CameraScreenState extends State<CameraScreen> with ShakeDetectorMixin {
     });
   }
 
-
-  // === Speak timer (direction-aware) ===
-  // === Speak timer (direction-aware, queued, non-overlapping) ===
-  // === Speak timer (direction + distance aware) ===
-  // === Speak timer (distance + z-depth + non-overlapping) ===
-  // lib/screens/camera_screen.dart
-
+  // === Speak timer (UPDATED) ===
   void _startSpeakTimer() {
     bool _isSpeaking = false;
     final List<Map<String, dynamic>> _speechQueue = [];
@@ -395,25 +358,17 @@ class _CameraScreenState extends State<CameraScreen> with ShakeDetectorMixin {
 
       final String shortLang = _settings.shortLanguageCode;
 
-      // =====================================================
-// 1️⃣ FILTER OUT FLOOR → KEEP ONLY REAL OBJECTS
-// =====================================================
+      // 1️⃣ FILTER OUT FLOOR
       final realObjects = _recognitions!.where((r) {
         final cls = r["class"].toString().trim().toLowerCase();
-
-        // treat these as FLOOR:
         if (cls == "floor") return false;
         if (cls == "ground") return false;
         if (cls.contains("floor")) return false;
         if (cls.contains("ground")) return false;
-
-        return true; // keep other objects
+        return true;
       }).toList();
 
-
-      // =====================================================
       // 2️⃣ IF NO OBJECTS → ONLY FLOOR → PATH CLEAR
-      // =====================================================
       if (realObjects.isEmpty) {
         final String tLabel = _localization.getLabel("floor", shortLang);
         final String tAction = _localization.get("clearAction", shortLang);
@@ -425,40 +380,31 @@ class _CameraScreenState extends State<CameraScreen> with ShakeDetectorMixin {
         return;
       }
 
-      // =====================================================
-      // 3️⃣ SORT REAL OBJECTS BY LARGEST AREA
-      // =====================================================
+      // 3️⃣ SORT BY AREA
       realObjects.sort(
               (a, b) => (b['area'] as double).compareTo(a['area'] as double));
 
       final first = realObjects.first;
       final label = first['class'] as String;
 
-      // =====================================================
-      // 4️⃣ SUPPRESS REPEATING SAME OBJECT NAME
-      // =====================================================
+      // 4️⃣ SUPPRESS REPEATING
       final lastSpoken = _recentlySpoken[label];
       if (lastSpoken != null &&
           DateTime.now().difference(lastSpoken) < _repeatSuppress) {
         return;
       }
 
-      // =====================================================
-      // 5️⃣ POSITION + DISTANCE LOGIC (FINAL CLEAN VERSION)
-      // =====================================================
+      // 5️⃣ POSITION + DISTANCE LOGIC (UPDATED)
       final box = first['box'] as List;
-
       double frameW = _controller.value.previewSize!.width;
       double frameH = _controller.value.previewSize!.height;
-
       double x1 = box[0];
       double y1 = box[1];
       double x2 = box[2];
       double y2 = box[3];
-
       double centerX = (x1 + x2) / 2;
 
-// -------- POSITION → left / center / right --------
+      // Position
       String positionKey;
       if (centerX < frameW * 0.33) {
         positionKey = "left";
@@ -468,56 +414,54 @@ class _CameraScreenState extends State<CameraScreen> with ShakeDetectorMixin {
         positionKey = "center";
       }
 
-// -------- DISTANCE (based on bounding box size) --------
+      // Distance & Action
       double boxW = (x2 - x1).abs();
       double boxH = (y2 - y1).abs();
-
       double widthRatio = boxW / frameW;
       double heightRatio = boxH / frameH;
 
       String distanceKey;
       String actionKey;
 
-// VERY NEAR
+      // VERY NEAR
       if (widthRatio > 0.70 || heightRatio > 0.70) {
         distanceKey = "very near";
 
-        if (positionKey == "center")
-          actionKey = "stopAction";
-        else if (positionKey == "left")
+        if (positionKey == "center") {
+          // ✅ UPDATED: Use scanAction instead of stopAction
+          actionKey = "scanAction";
+        } else if (positionKey == "left") {
           actionKey = "moveRightAction";
-        else
+        } else {
           actionKey = "moveLeftAction";
+        }
       }
 
-// NEAR
+      // NEAR
       else if (widthRatio > 0.45 || heightRatio > 0.45) {
         distanceKey = "near";
 
         if (positionKey == "center")
-          actionKey = "moveLeftAction";   // small danger
+          actionKey = "moveLeftAction";
         else if (positionKey == "left")
           actionKey = "moveRightAction";
         else
           actionKey = "moveLeftAction";
       }
 
-// FAR / AHEAD
+      // FAR
       else {
         distanceKey = "ahead";
 
         if (positionKey == "center")
-          actionKey = "clearAction";    // move forward
+          actionKey = "clearAction";
         else if (positionKey == "left")
           actionKey = "moveRightAction";
         else
           actionKey = "moveLeftAction";
       }
 
-
-      // =====================================================
-      // 6️⃣ LOCALIZED SPEECH OUTPUT
-      // =====================================================
+      // 6️⃣ LOCALIZED OUTPUT
       final String tLabel = _localization.getLabel(label, shortLang);
       final String tDistance = _localization.get(distanceKey, shortLang);
       final String tPosition = _localization.get(positionKey, shortLang);
@@ -535,15 +479,8 @@ class _CameraScreenState extends State<CameraScreen> with ShakeDetectorMixin {
     });
   }
 
-
-
-
-
-
-
   // === Render Boxes ===
   List<Widget> _renderBoxes() {
-
     if (_recognitions == null || !_controller.value.isInitialized) return [];
     final screenSize = MediaQuery.of(context).size;
     final previewSize = _controller.value.previewSize!;
@@ -599,18 +536,16 @@ class _CameraScreenState extends State<CameraScreen> with ShakeDetectorMixin {
   Widget build(BuildContext context) {
     String status;
     Color color;
-
-    // Get lang code from provider so the UI text rebuilds on change
     String lang = Provider.of<SettingsProvider>(context).shortLanguageCode;
 
     if (!_isPhoneStable) {
-      status = _localization.get('statusSteady', lang); // Localize
+      status = _localization.get('statusSteady', lang);
       color = Colors.redAccent;
     } else if (_isPhoneTilted) {
-      status = _localization.get('statusStraight', lang); // Localize
+      status = _localization.get('statusStraight', lang);
       color = Colors.orangeAccent;
     } else {
-      status = _localization.get('statusReady', lang); // Localize
+      status = _localization.get('statusReady', lang);
       color = Colors.green;
     }
 
@@ -659,8 +594,6 @@ class _CameraScreenState extends State<CameraScreen> with ShakeDetectorMixin {
 }
 
 // ======================= YOLO isolate helper functions =======================
-// This entire section is UNCHANGED.
-// ===========================================================================
 void processingIsolateEntry(Map<String, dynamic> init) async {
   final sendPort = init['sendPort'] as SendPort;
   final yoloModelData = init['yoloModelData'] as Uint8List;
