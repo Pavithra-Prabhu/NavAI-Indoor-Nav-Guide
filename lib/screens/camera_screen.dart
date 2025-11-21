@@ -327,20 +327,28 @@ class _CameraScreenState extends State<CameraScreen> with ShakeDetectorMixin {
     });
   }
 
+
+
+
   // === Speak timer (UPDATED) ===
   void _startSpeakTimer() {
     bool _isSpeaking = false;
     final List<Map<String, dynamic>> _speechQueue = [];
-    final Duration _repeatSuppress = const Duration(seconds: 6);
+
+    List<double>? lastBox; // prevent repeating SAME box
+    DateTime? lastVeryNearTime;
 
     Future<void> processQueue() async {
       if (_isSpeaking || _speechQueue.isEmpty) return;
       _isSpeaking = true;
+
       final sentence = _speechQueue.removeAt(0)['text'] as String;
+
       try {
         await _ttsService.speakRaw(sentence);
       } catch (_) {}
-      await Future.delayed(const Duration(milliseconds: 500));
+
+      await Future.delayed(const Duration(milliseconds: 400));
       _isSpeaking = false;
       processQueue();
     }
@@ -350,134 +358,167 @@ class _CameraScreenState extends State<CameraScreen> with ShakeDetectorMixin {
       processQueue();
     }
 
+    bool isSameBox(List<double> a, List<double> b) {
+      double dx = (a[0] - b[0]).abs() +
+          (a[1] - b[1]).abs() +
+          (a[2] - b[2]).abs() +
+          (a[3] - b[3]).abs();
+      return dx < 40; // threshold
+    }
+
     _speakTimer?.cancel();
     _speakTimer = Timer.periodic(const Duration(seconds: 3), (timer) async {
       if (!mounted) return;
       if (_flashSwitching) return;
       if (_recognitions == null || _recognitions!.isEmpty) return;
 
-      final String shortLang = _settings.shortLanguageCode;
+      final lang = _settings.shortLanguageCode;
 
-      // 1️⃣ FILTER OUT FLOOR
+      // ------------------------------------------
+      // 1️⃣ Filter only REAL OBJECTS (remove floor)
+      // ------------------------------------------
       final realObjects = _recognitions!.where((r) {
-        final cls = r["class"].toString().trim().toLowerCase();
-        if (cls == "floor") return false;
-        if (cls == "ground") return false;
-        if (cls.contains("floor")) return false;
-        if (cls.contains("ground")) return false;
-        return true;
+        final cls = r["class"].toString().toLowerCase();
+        return !(cls.contains("floor") || cls.contains("ground"));
       }).toList();
 
-      // 2️⃣ IF NO OBJECTS → ONLY FLOOR → PATH CLEAR
+      // -----------------------------------------------------
+// 1️⃣ NO OBJECTS OR ONLY FLOOR → PATH CLEAR
+// -----------------------------------------------------
       if (realObjects.isEmpty) {
-        final String tLabel = _localization.getLabel("floor", shortLang);
-        final String tAction = _localization.get("clearAction", shortLang);
+        final floorLabel = _localization.getLabel("floor", lang);
+        final clear = _localization.get("clearAction", lang);
 
-        final String sentence = "$tLabel detected. $tAction.";
+        // Final sentence you want:
+        String sentence = "Path clear. Move forward.";
+
+        // If you want language localization:
+        // String sentence = "$floorLabel detected. $clear. Move forward.";
+
         enqueue(sentence);
-
-        _recentlySpoken["floor"] = DateTime.now();
+        lastBox = null;          // reset box memory
+        lastVeryNearTime = null; // reset safety timer
         return;
       }
 
-      // 3️⃣ SORT BY AREA
-      realObjects.sort(
-              (a, b) => (b['area'] as double).compareTo(a['area'] as double));
 
-      final first = realObjects.first;
-      final label = first['class'] as String;
+      // ------------------------------------------
+      // 2️⃣ Pick NEAREST object (largest area)
+      // ------------------------------------------
+      realObjects.sort((a, b) => (b['area'] as double).compareTo(a['area'] as double));
+      final obj = realObjects.first;
 
-      // 4️⃣ SUPPRESS REPEATING
-      final lastSpoken = _recentlySpoken[label];
-      if (lastSpoken != null &&
-          DateTime.now().difference(lastSpoken) < _repeatSuppress) {
-        return;
+      // ------------------------------------------
+      // 3️⃣ Convert bounding box to List<double>
+      // ------------------------------------------
+      List<double> box = [
+        (obj["box"][0] as num).toDouble(),
+        (obj["box"][1] as num).toDouble(),
+        (obj["box"][2] as num).toDouble(),
+        (obj["box"][3] as num).toDouble(),
+      ];
+
+      // ------------------------------------------
+      // 4️⃣ Suppress repeating SAME bounding box
+      // ------------------------------------------
+      if (lastBox != null && isSameBox(box, lastBox!)) {
+        return; // don't speak again
       }
+      lastBox = box;
 
-      // 5️⃣ POSITION + DISTANCE LOGIC (UPDATED)
-      final box = first['box'] as List;
+      // ------------------------------------------
+      // 5️⃣ Position + Distance logic
+      // ------------------------------------------
       double frameW = _controller.value.previewSize!.width;
       double frameH = _controller.value.previewSize!.height;
+
       double x1 = box[0];
       double y1 = box[1];
       double x2 = box[2];
       double y2 = box[3];
-      double centerX = (x1 + x2) / 2;
 
-      // Position
-      String positionKey;
-      if (centerX < frameW * 0.33) {
-        positionKey = "left";
-      } else if (centerX > frameW * 0.66) {
-        positionKey = "right";
-      } else {
-        positionKey = "center";
-      }
-
-      // Distance & Action
       double boxW = (x2 - x1).abs();
       double boxH = (y2 - y1).abs();
+
+      double centerX = (x1 + x2) / 2;
+
       double widthRatio = boxW / frameW;
       double heightRatio = boxH / frameH;
 
-      String distanceKey;
-      String actionKey;
+      // Position
+      String position;
+      if (centerX < frameW * 0.33) position = "left";
+      else if (centerX > frameW * 0.66) position = "right";
+      else position = "center";
 
-      // VERY NEAR
+      // Distance
+      String distance;
+      String action;
+
+      // ==================================
+      // 🚨 VERY NEAR (Safety mode ON)
+      // ==================================
       if (widthRatio > 0.70 || heightRatio > 0.70) {
-        distanceKey = "very near";
+        distance = "very near";
 
-        if (positionKey == "center") {
-          // ✅ UPDATED: Use scanAction instead of stopAction
-          actionKey = "scanAction";
-        } else if (positionKey == "left") {
-          actionKey = "moveRightAction";
-        } else {
-          actionKey = "moveLeftAction";
+        // Special center-case → ONE TIME warning
+        if (position == "center") {
+          if (lastVeryNearTime == null ||
+              DateTime.now().difference(lastVeryNearTime!) > Duration(seconds: 7)) {
+
+            lastVeryNearTime = DateTime.now();
+
+            String name = _localization.getLabel(obj["class"], lang);
+
+
+            enqueue("$name is very near. Show your left side or right side.");
+          }
+          return;
         }
+
+        // For left/right objects very near
+        action = (position == "left") ? "moveRightAction" : "moveLeftAction";
       }
 
-      // NEAR
+      // ==================================
+      // 🚧 NEAR
+      // ==================================
       else if (widthRatio > 0.45 || heightRatio > 0.45) {
-        distanceKey = "near";
+        distance = "near";
 
-        if (positionKey == "center")
-          actionKey = "moveLeftAction";
-        else if (positionKey == "left")
-          actionKey = "moveRightAction";
-        else
-          actionKey = "moveLeftAction";
+        if (position == "center") action = "moveLeftAction";
+        else if (position == "left") action = "moveRightAction";
+        else action = "moveLeftAction";
       }
 
-      // FAR
+      // ==================================
+      // 🟢 FAR (ahead)
+      // ==================================
       else {
-        distanceKey = "ahead";
+        distance = "ahead";
 
-        if (positionKey == "center")
-          actionKey = "clearAction";
-        else if (positionKey == "left")
-          actionKey = "moveRightAction";
-        else
-          actionKey = "moveLeftAction";
+        if (position == "center") action = "clearAction";
+        else if (position == "left") action = "moveRightAction";
+        else action = "moveLeftAction";
       }
 
-      // 6️⃣ LOCALIZED OUTPUT
-      final String tLabel = _localization.getLabel(label, shortLang);
-      final String tDistance = _localization.get(distanceKey, shortLang);
-      final String tPosition = _localization.get(positionKey, shortLang);
-      final String tAction = _localization.get(actionKey, shortLang);
-
-      final sentence = _localization.get('detectionAlert', shortLang, {
-        'label': tLabel,
-        'distance': tDistance,
-        'position': tPosition,
-        'action': tAction,
+      // ------------------------------------------
+      // 6️⃣ Localized final sentence
+      // ------------------------------------------
+      final sentence = _localization.get('detectionAlert', lang, {
+        'label': _localization.getLabel(obj["class"], lang),
+        'distance': _localization.get(distance, lang),
+        'position': _localization.get(position, lang),
+        'action': _localization.get(action, lang),
       });
 
       enqueue(sentence);
-      _recentlySpoken[label] = DateTime.now();
     });
   }
+
+
+
+
 
   // === Render Boxes ===
   List<Widget> _renderBoxes() {
